@@ -16,7 +16,12 @@ import {
 } from "@plugscape/testing";
 import { describe, test } from "vitest";
 import { catalog, catalogConfig, parseNextPage } from "../src/catalog.ts";
-import { CARD_ASPECT, PLAY_URL, SITE_URL } from "../src/consts.ts";
+import {
+  CARD_ASPECT,
+  CHROME_USER_AGENT,
+  PLAY_URL,
+  SITE_URL,
+} from "../src/consts.ts";
 import { parseHtml } from "../src/html.ts";
 import source from "../src/index.ts";
 import { streamKindOf } from "../src/util.ts";
@@ -504,7 +509,8 @@ describe("取流", () => {
     extras: { vid, pkey, ref: pageUrl },
   };
 
-  test("完整链路：wasm 派生 ckey/vkey + RC4 解密", () =>
+  /** 整条取流链的模拟路由，供多个用例复用。 */
+  const withPlayChain = (body: (host: MockHost) => Promise<void>) =>
     withHost(
       {
         http: handler(
@@ -515,68 +521,88 @@ describe("取流", () => {
           [[jsapi, { text: jsApiScript(ENCRYPTED_VIDEO_URL) }]],
         ),
       },
-      async (host) => {
-        const playback = await host.call<PlaybackDescriptor>(
-          source,
-          "resolvePlay",
-          [episode],
-        );
-        assert.equal(playback.url, VIDEO_URL_JSON.quality[0].url);
-        assert.equal(playback.kind, "hls");
-        assert.equal(playback.headers?.Origin, `${PLAY_URL}/`);
-        assert.equal(playback.headers?.Referer, `${SITE_URL}/`);
-        assert.match(playback.headers?.["User-Agent"] ?? "", /Chrome/);
-        assert.equal(playback.alternatives?.length, 1);
-        assert.equal(
-          playback.alternatives?.[0].url,
-          VIDEO_URL_JSON.quality[1].url,
-        );
-        assert.equal(playback.alternatives?.[0].label, "标清");
+      body,
+    );
 
-        // ckey 必须是 wasm 派生的 40 位十六进制，参数顺序与 Kotlin 一致。
-        const jsapiRequest = host.http.requests.find((request) =>
-          request.url.startsWith(jsapi),
-        );
-        assert.ok(jsapiRequest);
-        assert.equal(
-          jsapiRequest.url,
-          `${jsapi}?ckey=743456046025A1D464DEB9733DC63DC90F4E20AF&ref=https://www.novipnoad.uk/movie/155076.html&ip=180.165.28.183&time=1795278577`,
-        );
-        assert.equal(jsapiRequest.headers.Referer, `${SITE_URL}/`);
-        // 回归保护：播放器域名的 WAF 只接受资源式请求头，
-        // 带「文档导航」标记（Accept: text/html + Upgrade-Insecure-Requests）会 403。
-        assert.equal(jsapiRequest.headers.Accept, "*/*");
-        assert.equal(
-          jsapiRequest.headers["Upgrade-Insecure-Requests"],
-          undefined,
-        );
+  test("完整链路：wasm 派生 ckey/vkey + RC4 解密", () =>
+    withPlayChain(async (host) => {
+      const playback = await host.call<PlaybackDescriptor>(
+        source,
+        "resolvePlay",
+        [episode],
+      );
+      assert.equal(playback.url, VIDEO_URL_JSON.quality[0].url);
+      assert.equal(playback.kind, "hls");
+      assert.equal(playback.alternatives?.length, 1);
+      assert.equal(
+        playback.alternatives?.[0].url,
+        VIDEO_URL_JSON.quality[1].url,
+      );
+      assert.equal(playback.alternatives?.[0].label, "标清");
 
-        // 日志要能定位到每一步，同时不能带出播放凭据。
-        const messages = host.log.entries
-          .map((entry) => entry.message)
-          .join("\n");
-        for (const step of [
-          "[play] 播放页解析完成",
-          "[play] ckey/vkey 派生完成",
-          "[play] jsapi 地址获取完成",
-          "[play] 加密播放地址获取完成",
-          "[play] 解密完成",
-        ]) {
-          assert.ok(messages.includes(step), `缺少日志：${step}`);
-        }
-        assert.match(messages, /"gridWidth":161/);
-        assert.match(messages, /"qualities":2/);
-        for (const secret of [
-          pkey,
-          vid,
-          VIDEO_URL_JSON.quality[0].url,
-          "ckey=",
-          "pkey=",
-        ]) {
-          assert.ok(!messages.includes(secret), `日志泄露了 ${secret}`);
-        }
-      },
-    ));
+      // ckey 必须是 wasm 派生的 40 位十六进制，参数顺序与 Kotlin 一致。
+      const jsapiRequest = host.http.requests.find((request) =>
+        request.url.startsWith(jsapi),
+      );
+      assert.ok(jsapiRequest);
+      assert.equal(
+        jsapiRequest.url,
+        `${jsapi}?ckey=743456046025A1D464DEB9733DC63DC90F4E20AF&ref=https://www.novipnoad.uk/movie/155076.html&ip=180.165.28.183&time=1795278577`,
+      );
+      assert.equal(jsapiRequest.headers.Referer, `${SITE_URL}/`);
+      // 回归保护：播放器域名的 WAF 只接受资源式请求头，
+      // 带「文档导航」标记（Accept: text/html + Upgrade-Insecure-Requests）会 403。
+      assert.equal(jsapiRequest.headers.Accept, "*/*");
+      assert.equal(
+        jsapiRequest.headers["Upgrade-Insecure-Requests"],
+        undefined,
+      );
+
+      // 日志要能定位到每一步，同时不能带出播放凭据。
+      const messages = host.log.entries
+        .map((entry) => entry.message)
+        .join("\n");
+      for (const step of [
+        "[play] 播放页解析完成",
+        "[play] ckey/vkey 派生完成",
+        "[play] jsapi 地址获取完成",
+        "[play] 加密播放地址获取完成",
+        "[play] 解密完成",
+      ]) {
+        assert.ok(messages.includes(step), `缺少日志：${step}`);
+      }
+      assert.match(messages, /"gridWidth":161/);
+      assert.match(messages, /"qualities":2/);
+      for (const secret of [
+        pkey,
+        vid,
+        VIDEO_URL_JSON.quality[0].url,
+        "ckey=",
+        "pkey=",
+      ]) {
+        assert.ok(!messages.includes(secret), `日志泄露了 ${secret}`);
+      }
+    }));
+
+  test("播放请求头不存在 Origin 与 Referer", () =>
+    withPlayChain(async (host) => {
+      const playback = await host.call<PlaybackDescriptor>(
+        source,
+        "resolvePlay",
+        [episode],
+      );
+      // 只带 User-Agent，播放地址不需要 Origin/Referer。
+      assert.deepEqual(playback.headers, {
+        "User-Agent": CHROME_USER_AGENT,
+      });
+      assert.equal(Object.hasOwn(playback.headers ?? {}, "Origin"), false);
+      assert.equal(Object.hasOwn(playback.headers ?? {}, "Referer"), false);
+      for (const alternative of playback.alternatives ?? []) {
+        assert.deepEqual(alternative.headers, {
+          "User-Agent": CHROME_USER_AGENT,
+        });
+      }
+    }));
 
   test("播放接口失败时抛 NETWORK 错误", () =>
     withHost(
