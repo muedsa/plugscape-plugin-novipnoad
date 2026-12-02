@@ -43,37 +43,104 @@ ${content}
 </html>`;
 }
 
+const HOME_HOT_CARDS = [
+  card({
+    count: 155144,
+    href: "https://www.novipnoad.uk/movie/155144.html",
+    title: "【历史/战争】蚊子杯：最后一役 (2026)【官方中字】",
+  }),
+  card({
+    count: 155159,
+    href: "https://www.novipnoad.uk/movie/155159.html",
+    title: "【惊悚/犯罪】误杀瞒天记3  (2026)【官方中字】",
+  }),
+].join("");
+
+const HOME_MOVIE_CARDS = [
+  card({
+    count: 155049,
+    href: "https://www.novipnoad.uk/movie/155049.html",
+    title: "【历史/奇幻】奥德赛 (2026)【中英字幕】",
+  }),
+].join("");
+
+const HOME_TV_CARDS = [
+  card({
+    count: 154887,
+    href: "https://www.novipnoad.uk/tv/korea/154887.html",
+    title: "【韩剧】末路兼职 (8集全)【官方中字】",
+  }),
+].join("");
+
+/** 首页栏目顺序与 2026-12-02 实站一致：本月热门 / 电影 / 美剧 / 日剧 / 泰剧 / 动画 / 音乐 / 短片。 */
+const HOME_SECTIONS: ReadonlyArray<{
+  id: number;
+  title: string;
+  cards: string;
+}> = [
+  { id: 1993524691, title: "本月热门", cards: HOME_HOT_CARDS },
+  { id: 1543001, title: " 电影", cards: HOME_MOVIE_CARDS },
+  { id: 1543002, title: "美剧", cards: HOME_TV_CARDS },
+  {
+    id: 1543003,
+    title: "日剧",
+    cards: card({
+      count: 154801,
+      href: "https://www.novipnoad.uk/tv/japan/154801.html",
+      title: "【日剧】示例日剧",
+    }),
+  },
+  {
+    id: 1543004,
+    title: "泰剧",
+    cards: card({
+      count: 154802,
+      href: "https://www.novipnoad.uk/tv/thailand/154802.html",
+      title: "【泰剧】示例泰剧",
+    }),
+  },
+  {
+    id: 1543005,
+    title: "动画",
+    cards: card({
+      count: 154803,
+      href: "https://www.novipnoad.uk/anime/154803.html",
+      title: "【动画】示例动画",
+    }),
+  },
+  {
+    id: 1543006,
+    title: "音乐",
+    cards: card({
+      count: 154804,
+      href: "https://www.novipnoad.uk/music/154804.html",
+      title: "【音乐】示例演唱会",
+    }),
+  },
+  {
+    id: 1543007,
+    title: "短片",
+    cards: card({
+      count: 154805,
+      href: "https://www.novipnoad.uk/short/154805.html",
+      title: "【短片】示例短片",
+    }),
+  },
+];
+
 export const HOME_HTML = page(
   "NO视频 – 不负追剧好时光",
-  [
-    smartBox(
-      1993524691,
-      "本月热门",
-      [
-        card({
-          count: 155144,
-          href: "https://www.novipnoad.uk/movie/155144.html",
-          title: "【历史/战争】蚊子杯：最后一役 (2026)【官方中字】",
-        }),
-        card({
-          count: 155159,
-          href: "https://www.novipnoad.uk/movie/155159.html",
-          title: "【惊悚/犯罪】误杀瞒天记3  (2026)【官方中字】",
-        }),
-      ].join(""),
-    ),
-    smartBox(
-      1543001,
-      " 电影",
-      [
-        card({
-          count: 155049,
-          href: "https://www.novipnoad.uk/movie/155049.html",
-          title: "【历史/奇幻】奥德赛 (2026)【中英字幕】",
-        }),
-      ].join(""),
-    ),
-  ].join(""),
+  HOME_SECTIONS.map((section) =>
+    smartBox(section.id, section.title, section.cards),
+  ).join(""),
+);
+
+/** 只有前两个栏目，用于覆盖「渠道对应的栏目缺失」。 */
+export const HOME_TWO_ROWS_HTML = page(
+  "NO视频 – 不负追剧好时光",
+  HOME_SECTIONS.slice(0, 2)
+    .map((section) => smartBox(section.id, section.title, section.cards))
+    .join(""),
 );
 
 function searchCard(options: {

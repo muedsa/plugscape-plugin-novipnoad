@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import type {
   CatalogPage,
   ChannelContent,
@@ -16,6 +17,7 @@ import {
 } from "@plugscape/testing";
 import { describe, test } from "vitest";
 import { catalog, catalogConfig, parseNextPage } from "../src/catalog.ts";
+import { resetChannelCache } from "../src/channels.ts";
 import {
   CARD_ASPECT,
   CHROME_USER_AGENT,
@@ -34,6 +36,7 @@ import {
   DETAIL_SERIES_HTML,
   ENCRYPTED_VIDEO_URL,
   HOME_HTML,
+  HOME_TWO_ROWS_HTML,
   jsApiScript,
   playerPhpHtml,
   playV1Html,
@@ -79,6 +82,11 @@ async function captureError(
   throw new Error("期望抛出错误，但调用成功");
 }
 
+/** 插件清单里的渠道声明，用来校验清单与首页栏目的对应关系。 */
+const manifest = JSON.parse(
+  readFileSync(new URL("../plugin.json", import.meta.url), "utf8"),
+) as { channels: Array<{ id: string; title: string }> };
+
 function withHost(
   options: Parameters<typeof createMockHost>[0],
   body: (host: MockHost) => Promise<void>,
@@ -93,9 +101,13 @@ describe("首页", () => {
       { http: handler({ [`${SITE_URL}/`]: { text: HOME_HTML } }) },
       async (host) => {
         const result = await host.call<{ rows: MediaRow[] }>(source, "home");
-        assert.equal(result.rows.length, 2);
+        assert.equal(result.rows.length, 8);
+        assert.deepEqual(
+          result.rows.map((row) => row.title),
+          manifest.channels.map((channel) => channel.title),
+        );
 
-        const [hot, movies] = result.rows;
+        const [hot, movies, tv] = result.rows;
         assert.equal(hot.id, "home-1");
         assert.equal(hot.title, "本月热门");
         assert.equal(hot.layout, "wide");
@@ -120,12 +132,14 @@ describe("首页", () => {
         // 站点部分栏目标题前带空格，必须被压缩掉。
         assert.equal(movies.title, "电影");
         assert.equal(movies.items[0].id, "/movie/155049.html");
+        assert.equal(tv.title, "美剧");
+        assert.equal(tv.items[0].id, "/tv/korea/154887.html");
 
         const messages = host.log.entries
           .map((entry) => entry.message)
           .join("\n");
         assert.match(messages, /\[home\] 首页解析完成/);
-        assert.match(messages, /"rows":2/);
+        assert.match(messages, /"rows":8/);
       },
     ));
 
@@ -346,28 +360,79 @@ describe("目录与渠道", () => {
     assert.equal(parseNextPage(parseHtml(CATALOG_LAST_HTML), 56), null);
   });
 
-  test("getChannel 复用对应分类的目录首页", () =>
-    withHost(
-      {
-        http: handler({
-          [`${SITE_URL}/tv/?orderby=date`]: { text: CATALOG_PAGE1_HTML },
-        }),
-      },
+  test("清单里每个渠道都对应首页一个栏目", () => {
+    resetChannelCache();
+    return withHost(
+      { http: handler({ [`${SITE_URL}/`]: { text: HOME_HTML } }) },
       async (host) => {
-        const channel = await host.call<ChannelContent>(source, "getChannel", [
-          "tv",
-        ]);
-        assert.equal(channel.items.length, 2);
-        assert.equal(channel.layout, "wide");
-        assert.equal(channel.aspect, CARD_ASPECT);
-        assert.equal(host.http.requests[0].url, `${SITE_URL}/tv/?orderby=date`);
-
-        const error = await captureError(() =>
-          host.call(source, "getChannel", ["unknown"]),
-        );
-        assert.equal(error.code, "NOT_FOUND");
+        const home = await host.call<{ rows: MediaRow[] }>(source, "home");
+        assert.equal(manifest.channels.length, home.rows.length);
+        for (const [index, channel] of manifest.channels.entries()) {
+          const content = await host.call<ChannelContent>(
+            source,
+            "getChannel",
+            [channel.id],
+          );
+          const row = home.rows[index];
+          // 清单标题必须与站点当前栏目标题一致。
+          assert.equal(channel.title, row.title, channel.id);
+          assert.deepEqual(
+            content.items.map((item) => item.id),
+            row.items.map((item) => item.id),
+            channel.id,
+          );
+          assert.equal(content.layout, "wide");
+          assert.equal(content.aspect, CARD_ASPECT);
+        }
+        // 1 次直接解析首页 + 1 次渠道缓存装载，8 个渠道共用后者。
+        assert.equal(host.http.requests.length, 2);
+        for (const request of host.http.requests) {
+          assert.equal(request.url, `${SITE_URL}/`);
+        }
       },
-    ));
+    );
+  });
+
+  test("渠道复用首页缓存，重置后重新请求", () => {
+    resetChannelCache();
+    return withHost(
+      { http: handler({ [`${SITE_URL}/`]: { text: HOME_HTML } }) },
+      async (host) => {
+        await host.call(source, "getChannel", ["home-1"]);
+        await host.call(source, "getChannel", ["home-2"]);
+        assert.equal(host.http.requests.length, 1);
+
+        resetChannelCache();
+        await host.call(source, "getChannel", ["home-1"]);
+        assert.equal(host.http.requests.length, 2);
+      },
+    );
+  });
+
+  test("渠道对应的栏目缺失时抛 PARSE", () => {
+    resetChannelCache();
+    return withHost(
+      { http: handler({ [`${SITE_URL}/`]: { text: HOME_TWO_ROWS_HTML } }) },
+      async (host) => {
+        const error = await captureError(() =>
+          host.call(source, "getChannel", ["home-8"]),
+        );
+        assert.equal(error.code, "PARSE");
+        assert.match(error.message, /栏目/);
+      },
+    );
+  });
+
+  test("未知渠道抛 NOT_FOUND", () => {
+    resetChannelCache();
+    return withHost({}, async (host) => {
+      const error = await captureError(() =>
+        host.call(source, "getChannel", ["movie"]),
+      );
+      assert.equal(error.code, "NOT_FOUND");
+      assert.equal(host.http.requests.length, 0);
+    });
+  });
 });
 
 describe("详情", () => {

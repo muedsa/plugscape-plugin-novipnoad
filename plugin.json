@@ -17,16 +17,36 @@
   },
   "channels": [
     {
-      "id": "movie",
+      "id": "home-1",
+      "title": "本月热门"
+    },
+    {
+      "id": "home-2",
       "title": "电影"
     },
     {
-      "id": "tv",
-      "title": "剧集"
+      "id": "home-3",
+      "title": "美剧"
     },
     {
-      "id": "anime",
+      "id": "home-4",
+      "title": "日剧"
+    },
+    {
+      "id": "home-5",
+      "title": "泰剧"
+    },
+    {
+      "id": "home-6",
       "title": "动画"
+    },
+    {
+      "id": "home-7",
+      "title": "音乐"
+    },
+    {
+      "id": "home-8",
+      "title": "短片"
     }
   ],
   "permissions": ["network"]
