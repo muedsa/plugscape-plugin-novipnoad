@@ -136,12 +136,12 @@ function parseVKey(value: string): VKey {
   }
 }
 
-/** 播放器要求 Origin/Referer 与站点一致，否则会被防盗链拦截。 */
+/** Origin/Referer 不传入。 */
 function playbackHeaders(): Record<string, string> {
   return {
-    Origin: `${PLAY_URL}/`,
+    // Origin: `${PLAY_URL}/`,
     "User-Agent": CHROME_USER_AGENT,
-    Referer: `${SITE_URL}/`,
+    // Referer: `${SITE_URL}/`,
   };
 }
 
