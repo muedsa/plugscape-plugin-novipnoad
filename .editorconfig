@@ -1,0 +1,16 @@
+# EditorConfig 说明，https://editorconfig.org
+# 该文件是项目根配置，不要再向上层目录查找。
+
+root = true
+
+[*]
+charset = utf-8
+indent_style = space
+indent_size = 2
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+[*.md]
+# Markdown 行尾的两个空格表示强制换行，因此保留行尾空格。
+trim_trailing_whitespace = false

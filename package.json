@@ -1,0 +1,43 @@
+{
+  "name": "plugscape-plugin-novipnoad",
+  "version": "1.0.0",
+  "description": "Plugscape 插件，提供NO视频源",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "package": "node build.mjs && node scripts/package.mjs",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "check": "tsc -p tsconfig.json && vitest run && node build.mjs",
+    "format:check": "biome format .",
+    "lint:check": "biome check .",
+    "format": "biome format --write .",
+    "lint": "biome check --write ."
+  },
+  "keywords": [
+    "plugscape",
+    "plugscape-plugin"
+  ],
+  "author": "MUEDSA",
+  "license": "MIT",
+  "dependencies": {
+    "@plugscape/sdk": "npm:@muedsa/plugscape-sdk@2.0.0",
+    "node-html-parser": "^9.0.7"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.9",
+    "@plugscape/testing": "npm:@muedsa/plugscape-testing@2.0.0",
+    "esbuild": "0.28.2",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  },
+  "devEngines": {
+    "packageManager": {
+      "name": "pnpm",
+      "version": "12.25.1",
+      "onFail": "download"
+    }
+  },
+  "packageManager": "pnpm@12.25.1"
+}
