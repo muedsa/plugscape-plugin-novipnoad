@@ -115,10 +115,9 @@ describe("首页", () => {
         assert.equal(hot.aspect, CARD_ASPECT);
         assert.equal(hot.items.length, 2);
         assert.equal(hot.items[0].id, "/movie/155144.html");
-        assert.equal(
-          hot.items[0].title,
-          "【历史/战争】蚊子杯：最后一役 (2026)【官方中字】",
-        );
+        // 标题只保留正题，前缀类型进子标题。
+        assert.equal(hot.items[0].title, "蚊子杯：最后一役 (2026)");
+        assert.equal(hot.items[0].subtitle, "历史/战争");
         assert.equal(
           hot.items[0].cover?.url,
           "https://img.novipnoad.uk/upload/2026/11/155144.jpg",
@@ -192,11 +191,9 @@ describe("搜索", () => {
         assert.equal(result.hasMore, false);
         assert.equal(result.layout, "wide");
         assert.equal(result.items[0].id, "/anime/142809.html");
-        assert.equal(
-          result.items[0].title,
-          "【2023动画】PLUTO 冥王 (8集全)【官方中字】",
-        );
-        assert.match(result.items[0].subtitle ?? "", /手冢治虫/);
+        assert.equal(result.items[0].title, "PLUTO 冥王 (8集全)");
+        // 有【】前缀时子标题用类型，不再用摘要。
+        assert.equal(result.items[0].subtitle, "2023动画");
       },
     ));
 
@@ -451,10 +448,7 @@ describe("详情", () => {
           "/movie/155144.html",
         ]);
         assert.equal(detail.id, "/movie/155144.html");
-        assert.equal(
-          detail.title,
-          "【历史/战争】蚊子杯：最后一役 (2026)【官方中字】",
-        );
+        assert.equal(detail.title, "蚊子杯：最后一役 (2026)");
         assert.equal(
           detail.cover?.url,
           "https://img.novipnoad.uk/upload/2026/11/cee0f2387dfd45b8.jpg",
@@ -545,9 +539,10 @@ describe("详情", () => {
         const detail = await host.call<MediaDetail>(source, "getDetail", [
           "/movie/1.html",
         ]);
-        assert.equal(detail.title, "【暂无资源】某片");
+        assert.equal(detail.title, "某片");
         assert.equal(detail.episodes, undefined);
-        assert.equal(detail.tags, undefined);
+        // 前缀「暂无资源」不在站点标签里，会补进 tags。
+        assert.deepEqual(detail.tags, ["暂无资源"]);
         assert.equal(detail.description, "暂无简介。");
       },
     ));

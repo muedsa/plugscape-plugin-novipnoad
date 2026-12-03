@@ -12,6 +12,7 @@ import { extractDom, normalizeText, rowText } from "./html.ts";
 import { requestText } from "./http.ts";
 import { logFailure, logStep, truncate } from "./logging.ts";
 import { CARD_FIELDS, parseCardRows } from "./media.ts";
+import { parseTitle } from "./title.ts";
 import { absolutizeUrl, toPath } from "./util.ts";
 
 interface PlayInfo {
@@ -175,13 +176,16 @@ function readDetailRows(
   const seenNav = new Set<string>();
   for (const item of nav) {
     const href = item.href.trim();
-    const navTitle = item.title;
-    // 站点会留空占位（没有上一篇或下一篇时没有子元素）。
-    if (!href || !navTitle) continue;
+    const parsed = parseTitle(item.title);
+    if (!href || !parsed.title) continue;
     const id = toPath(href);
     if (!id || seenNav.has(id)) continue;
     seenNav.add(id);
-    navCards.push({ id, title: navTitle });
+    navCards.push({
+      id,
+      title: parsed.title,
+      ...(parsed.subtitle ? { subtitle: parsed.subtitle } : {}),
+    });
   }
   if (navCards.length > 0) {
     rows.push({
@@ -239,7 +243,9 @@ async function readDetail(path: string, started: number): Promise<MediaDetail> {
       "获取作品详情失败：缺少 #content .video-item",
     );
   }
-  const title = normalizeText(rowText(data.container[0].title));
+  // 详情标题与列表统一：只展示正题，前缀里的类型补充到标签。
+  const parsed = parseTitle(rowText(data.container[0].title));
+  const title = parsed.title;
   if (!title) {
     throw new SourceError("PARSE", "获取作品标题失败");
   }
@@ -255,12 +261,15 @@ async function readDetail(path: string, started: number): Promise<MediaDetail> {
 
   const tags: string[] = [];
   const seenTags = new Set<string>();
-  for (const row of data.tags) {
-    const tag = normalizeText(rowText(row.text));
-    if (!tag || seenTags.has(tag)) continue;
+  const addTag = (value: string): void => {
+    const tag = normalizeText(value);
+    if (!tag || seenTags.has(tag)) return;
     seenTags.add(tag);
     tags.push(tag);
-  }
+  };
+  for (const row of data.tags) addTag(rowText(row.text));
+  // 标题前缀（如「历史/战争」）常比站点标签更接近类型，缺哪项补哪项。
+  for (const part of parsed.subtitle.split("/")) addTag(part);
 
   const playInfo = readPlayInfo(html);
   const episodes = readEpisodes(
