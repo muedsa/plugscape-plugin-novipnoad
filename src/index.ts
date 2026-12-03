@@ -8,6 +8,7 @@ import { search } from "./search.ts";
 
 /** NO视频插件入口：首页、目录、搜索、详情与取流。 */
 export default defineSource({
+  inin() {},
   home,
   getChannel,
   catalogConfig,
