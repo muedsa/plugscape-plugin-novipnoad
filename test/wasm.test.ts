@@ -9,7 +9,10 @@ import {
   djb2Hash,
   envHash,
   extractFingerprint,
+  extractFingerprintValues,
   extractMagics,
+  fnv1a32,
+  isFingerprintArrayScript,
 } from "../src/wasm/fingerprint.ts";
 import {
   MiniInterpreter,
@@ -24,6 +27,14 @@ function fixture(name: string): URL {
 }
 
 const integrityJs = readFileSync(fixture("integrity-v4.js"), "utf8");
+const integrityV5Js = readFileSync(fixture("integrity-v5.js"), "utf8");
+
+/** 线上第 5 版（数组指纹）的黄金值，抓取于 2026-12-03。 */
+const GOLDEN_V5_VALUES = [136, 60338, 41697, 156, 85879];
+const GOLDEN_V5_SEED = -42098959;
+const GOLDEN_V5_CKEY = "96a3f805ce6ed253f82317d4042b27c32df978e2";
+const GOLDEN_V5_VKEY =
+  '{"ref":"https://www.novipnoad.uk/movie/155144.html","ip":"180.165.28.183","time":"1796283466"}';
 
 /** 线上第 4 版完整性检查脚本的黄金值。 */
 const GOLDEN_FINGERPRINT = {
@@ -82,6 +93,62 @@ describe("指纹提取", () => {
         ),
       /textContent/,
     );
+  });
+});
+
+describe("v5 数组指纹", () => {
+  test("提取指纹数组与 FNV-1a 种子", () => {
+    assert.deepEqual(extractFingerprintValues(integrityV5Js), GOLDEN_V5_VALUES);
+    assert.equal(fnv1a32(GOLDEN_V5_VALUES), GOLDEN_V5_SEED);
+  });
+
+  test("FNV-1a 与 BigInt 参考实现逐值一致", () => {
+    const reference = (values: number[]): number => {
+      const mask = 0xffffffffn;
+      let hash = 0x811c9dc5n;
+      for (const value of values) {
+        hash = (hash ^ BigInt(value)) & mask;
+        hash = (hash * 16777619n) & mask;
+        hash = ((hash << 13n) | (hash >> 19n)) & mask;
+      }
+      return Number(BigInt.asIntN(32, hash));
+    };
+    for (const sample of [
+      [],
+      [0],
+      [1, 2, 3],
+      GOLDEN_V5_VALUES,
+      [2147483647, 123456],
+    ]) {
+      assert.equal(
+        fnv1a32(sample),
+        reference(sample),
+        `FNV 不一致: ${sample.join(",")}`,
+      );
+    }
+  });
+
+  test("isFingerprintArrayScript 区分两版脚本", () => {
+    assert.equal(isFingerprintArrayScript(integrityV5Js), true);
+    assert.equal(isFingerprintArrayScript(integrityJs), false);
+  });
+
+  test("派生 v5 黄金 ckey/vkey", () => {
+    const keys = deriveCkeyVkey(integrityV5Js);
+    assert.equal(keys.variant, "v5");
+    assert.deepEqual(keys.fingerprint, {
+      gridWidth: 136,
+      canvasOk: true,
+      domOk: true,
+      cssWidth: 156,
+      extraMagics: [85879],
+    });
+    assert.equal(keys.ckey, GOLDEN_V5_CKEY);
+    assert.equal(keys.vkey, GOLDEN_V5_VKEY);
+  });
+
+  test("v4 脚本仍走 v4 分支", () => {
+    assert.equal(deriveCkeyVkey(integrityJs).variant, "v4");
   });
 });
 
@@ -251,15 +318,15 @@ describe("Wasm 模块解析", () => {
         section(1, [1, 0x60, 0, 0]),
         section(3, [1, 0]),
         section(7, [1, ...nameBytes("run"), 0, 0]),
-        // 函数体：i32.load（当前引擎不支持）
-        section(10, [1, 5, 0, 0x28, 0x02, 0x00, 0x0b]),
+        // 函数体：memory.size（当前引擎不支持）
+        section(10, [1, 4, 0, 0x3f, 0x00, 0x0b]),
       ),
     );
     assert.equal(module.exportFunc("run"), 0);
     const interpreter = new MiniInterpreter(module, () => {});
     assert.throws(
       () => interpreter.invoke(0, []),
-      /不支持的 Wasm 指令 0x28 \(i32\.load\)/,
+      /不支持的 Wasm 指令 0x3f \(memory\.size\)/,
     );
   });
 });

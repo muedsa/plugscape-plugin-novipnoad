@@ -153,3 +153,102 @@ function toIntOrNull(text: string): number | null {
   const value = Number(text);
   return value <= 2147483647 ? value : null;
 }
+
+/**
+ * v5 完整性检查脚本的结构：
+ *
+ * ```js
+ * var M=[gridWidth, 12067*5*el+3, 13899*3*el+0, cssWidth, 17175*5*el+4];
+ * var s=(function(m){var h=0x811c9dc5;for(var k=0;k<m.length;k++){
+ *   h=Math.imul(h^m[k],16777619);h=(h<<13)|(h>>>19);}return h|0;})(M);
+ * ```
+ *
+ * 与 v4 的区别：
+ *  - 指纹不再拼成字符串，而是按顺序收集成数字数组 `M`；
+ *  - `grid-template-columns` 改成单独的 `p.style.gridTemplateColumns` 赋值；
+ *  - 种子哈希从 DJB2 换成 FNV-1a，并按 13 位循环移位；
+ *  - wasm 通过 `env.step` 导入按 `M[i % M.length]` 混入指纹。
+ */
+const ARRAY_SCRIPT = /var\s+M\s*=\s*\[/;
+const ARRAY_MAGIC = /\(\s*(\d+)\s*\*\s*(\d+)\s*\*el\s*\+\s*(\d+)\s*\)/g;
+const ARRAY_GRID_CSS = /\.style\.cssText\s*=\s*'([^']*display:grid[^']*)'/;
+const ARRAY_GRID_COLUMNS =
+  /\.style\.gridTemplateColumns\s*=\s*'(\d+)px\s+1fr\s+(\d+)px'/;
+const ARRAY_CSS_TEXT = /\.textContent\s*=\s*'([^']*!important[^']*)'/;
+const ARRAY_HIGH_RULE =
+  /#[\w-]+\s*(?:>|\s)\s*\.[\w-]+\s*\{[^}]*?width\s*:\s*(\d+)px\s*!important/;
+
+/** 浏览器里 `window.Node.ELEMENT_NODE` 恒为 1，魔数表达式按 `el = 1` 计算。 */
+const ELEMENT_NODE = 1;
+
+/** 是否为 v5（数组指纹 + FNV）脚本。 */
+export function isFingerprintArrayScript(js: string): boolean {
+  return ARRAY_SCRIPT.test(js);
+}
+
+/**
+ * 提取 v5 的指纹数组 `M`，顺序与脚本一致：
+ * `[gridWidth, canvas, dom, cssWidth, ...追加检测]`。
+ */
+export function extractFingerprintValues(js: string): number[] {
+  const cssTextMatch = ARRAY_GRID_CSS.exec(js);
+  if (cssTextMatch === null) {
+    throw new Error("未找到 grid 测试的 style.cssText");
+  }
+  const cssText = cssTextMatch[1];
+  const widthMatch = cssText.match(GRID_WIDTH);
+  if (widthMatch === null) {
+    throw new Error("未解析到 grid 测试的 width:Npx");
+  }
+  const columns = ARRAY_GRID_COLUMNS.exec(js);
+  if (columns === null) {
+    throw new Error("未解析到 gridTemplateColumns: Npx 1fr Mpx");
+  }
+  const gridWidth =
+    Number(widthMatch[1]) - Number(columns[1]) - Number(columns[2]);
+
+  const cssWidth = extractArrayCssWidth(js);
+
+  const magics: number[] = [];
+  for (const match of js.matchAll(ARRAY_MAGIC)) {
+    magics.push(
+      Number(match[1]) * Number(match[2]) * ELEMENT_NODE + Number(match[3]),
+    );
+  }
+  if (magics.length < 3) {
+    throw new Error("未能从完整性检查脚本中提取检测魔数");
+  }
+
+  return [gridWidth, magics[0], magics[1], cssWidth, ...magics.slice(2)];
+}
+
+function extractArrayCssWidth(js: string): number {
+  const textMatch = ARRAY_CSS_TEXT.exec(js);
+  if (textMatch === null) {
+    throw new Error("未找到含 !important 的 textContent");
+  }
+  const cssText = textMatch[1];
+  const highPriority = cssText.match(ARRAY_HIGH_RULE);
+  if (highPriority !== null) return Number(highPriority[1]);
+  const firstWidth = cssText.match(FIRST_WIDTH);
+  if (firstWidth !== null) return Number(firstWidth[1]);
+  throw new Error("未能从 CSS 规则中提取宽度");
+}
+
+/**
+ * v5 种子：FNV-1a 变体。
+ *
+ * ```js
+ * var h=0x811c9dc5;
+ * for (var k=0;k<m.length;k++){h=Math.imul(h^m[k],16777619);h=(h<<13)|(h>>>19);}
+ * return h|0;
+ * ```
+ */
+export function fnv1a32(values: readonly number[]): number {
+  let hash = 0x811c9dc5 | 0;
+  for (const value of values) {
+    hash = Math.imul(hash ^ value, 16777619);
+    hash = (hash << 13) | (hash >>> 19);
+  }
+  return hash | 0;
+}

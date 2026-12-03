@@ -50,7 +50,9 @@ export function valTypeName(valType: number): string {
  *  - Type     (1)  函数签名，`call` 的实参个数与 `call_indirect` 的类型比较都依赖它
  *  - Import   (2)
  *  - Function (3)  每个定义函数的签名索引
+ *  - Table    (4)  间接调用表（`call_indirect`）
  *  - Export   (7)
+ *  - Element  (9)  给间接调用表填函数索引
  *  - Code     (10)
  *  - Data     (11)
  *
@@ -67,6 +69,8 @@ export class WasmModule {
   readonly types: FuncType[] = [];
   /** 导出名 -> 函数索引。 */
   readonly exports: Map<string, number> = new Map();
+  /** 间接调用表；值为函数索引，-1 表示未初始化（null）。 */
+  table: number[] = [];
 
   /** 函数索引（导入函数在前）-> Type 段下标。 */
   private readonly funcTypeIndices: number[] = [];
@@ -101,8 +105,14 @@ export class WasmModule {
         case 3:
           this.parseFunctions(r);
           break;
+        case 4:
+          this.parseTable(r);
+          break;
         case 7:
           this.parseExport(r);
+          break;
+        case 9:
+          this.parseElement(r);
           break;
         case 10:
           this.parseCode(r);
@@ -128,6 +138,13 @@ export class WasmModule {
     const typeIdx = this.funcTypeIndices[funcIdx];
     if (typeIdx === undefined) return null;
     return this.types[typeIdx] ?? null;
+  }
+
+  /** 读取间接调用表的第 `index` 项；越界或未初始化（null）时返回 null。 */
+  tableEntry(index: number): number | null {
+    if (index < 0 || index >= this.table.length) return null;
+    const value = this.table[index];
+    return value < 0 ? null : value;
   }
 
   /** 导出函数索引，找不到返回 null。 */
@@ -206,8 +223,7 @@ export class WasmModule {
           this.numImportedFuncs++;
           break;
         case 1: // table
-          r.u8();
-          this.skipLimits(r);
+          this.readTableType(r);
           break;
         case 2: // memory
           this.skipLimits(r);
@@ -225,6 +241,83 @@ export class WasmModule {
   private parseFunctions(r: Reader): void {
     const count = r.u32();
     for (let i = 0; i < count; i++) this.funcTypeIndices.push(r.u32());
+  }
+
+  private parseTable(r: Reader): void {
+    const count = r.u32();
+    for (let i = 0; i < count; i++) this.readTableType(r);
+  }
+
+  /** 读取表定义（元素类型 funcref + limits），并按最小长度分配间接调用表。 */
+  private readTableType(r: Reader): void {
+    const elemType = r.u8();
+    if (elemType !== 0x70) {
+      throw new Error(`不支持的表的元素类型 0x${elemType.toString(16)}`);
+    }
+    const flags = r.u8();
+    const min = r.u32();
+    if ((flags & 1) !== 0) r.u32(); // max
+    this.table = new Array<number>(min).fill(-1);
+  }
+
+  private parseElement(r: Reader): void {
+    const count = r.u32();
+    for (let i = 0; i < count; i++) {
+      const flags = r.u32();
+      switch (flags) {
+        case 0: {
+          const offset = this.readOffsetExpr(r);
+          this.writeTable(offset, this.readFuncIndices(r));
+          break;
+        }
+        case 2: {
+          const tableIdx = r.u32();
+          if (tableIdx !== 0) {
+            throw new Error(`不支持的间接调用表索引 #${tableIdx}`);
+          }
+          const offset = this.readOffsetExpr(r);
+          const elemKind = r.u8();
+          if (elemKind !== 0) {
+            throw new Error(`不支持的 element 种类 0x${elemKind.toString(16)}`);
+          }
+          this.writeTable(offset, this.readFuncIndices(r));
+          break;
+        }
+        default:
+          throw new Error(`不支持的 element 段标志 ${flags}`);
+      }
+    }
+  }
+
+  /** 读取 `i32.const N; end` 形式的表偏移表达式。 */
+  private readOffsetExpr(r: Reader): number {
+    const op = r.u8();
+    if (op !== 0x41) {
+      throw new Error(`不支持的 table 偏移表达式 0x${op.toString(16)}`);
+    }
+    const offset = r.s32();
+    if (r.u8() !== 0x0b) {
+      throw new Error("table 偏移表达式缺少 end");
+    }
+    return offset;
+  }
+
+  private readFuncIndices(r: Reader): number[] {
+    const count = r.u32();
+    const funcs: number[] = [];
+    for (let i = 0; i < count; i++) funcs.push(r.u32());
+    return funcs;
+  }
+
+  private writeTable(offset: number, funcs: number[]): void {
+    if (offset < 0 || offset + funcs.length > this.table.length) {
+      throw new Error(
+        `element 段写入越界：偏移 ${offset}，长度 ${funcs.length}`,
+      );
+    }
+    for (let i = 0; i < funcs.length; i++) {
+      this.table[offset + i] = funcs[i];
+    }
   }
 
   private parseExport(r: Reader): void {

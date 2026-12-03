@@ -171,11 +171,12 @@ async function resolveStream(
 
     step = "派生 ckey/vkey";
     const deriveStarted = Date.now();
-    const { ckey, vkey, fingerprint } = deriveCkeyVkey(encryptedJs);
+    const { ckey, vkey, fingerprint, variant } = deriveCkeyVkey(encryptedJs);
     // 站点的 CSS 宽度每次响应都会变，指纹与 ckey 长度是判断「脚本改版」的关键信息；
     // ckey 本身是凭据，只记长度。
     logStep("play", "ckey/vkey 派生完成", {
       elapsedMs: Date.now() - deriveStarted,
+      variant,
       gridWidth: fingerprint?.gridWidth ?? null,
       cssWidth: fingerprint?.cssWidth ?? null,
       extraMagics: fingerprint?.extraMagics ?? [],

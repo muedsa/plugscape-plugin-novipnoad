@@ -1,4 +1,4 @@
-import type { WasmModule } from "./module.ts";
+import type { FuncType, WasmModule } from "./module.ts";
 import { Reader } from "./reader.ts";
 
 /** 宿主导入函数回调：参数为内存中的 (ckeyPtr, ckeyLen, vkeyPtr, vkeyLen)。 */
@@ -8,6 +8,14 @@ export type HostCallback = (
   vkeyPtr: number,
   vkeyLen: number,
 ) => void;
+
+/**
+ * 宿主导入函数 `env.step(i32, i32) -> i32` 的回调。
+ *
+ * v5 完整性检查把指纹数组交给 JS，wasm 通过该回调逐项混入指纹；
+ * v4 脚本没有这个导入。
+ */
+export type StepCallback = (index: number, state: number) => number;
 
 /** 触发 Wasm 规范中的 trap：必须立即终止执行（除零、越界、unreachable 等）。 */
 export class WasmTrapError extends Error {
@@ -59,14 +67,16 @@ interface DecodedBody {
  * 已支持的指令：
  *  - 常量 / 局部变量：`i32.const`、`local.get`、`local.set`、`local.tee`
  *  - 栈操作：`drop`、`select`
- *  - 控制流：`block` / `loop` / `if` / `else` / `end` / `br` / `br_if` / `return` / `call`、
- *    `nop`、`unreachable`；块可带 0 或 1 个 i32 结果，`br` 会按目标块的元数搬运栈值
+ *  - 控制流：`block` / `loop` / `if` / `else` / `end` / `br` / `br_if` / `return` / `call` /
+ *    `call_indirect`（含间接调用表）、`nop`、`unreachable`；
+ *    块可带 0 或 1 个 i32 结果，`br` 会按目标块的元数搬运栈值
  *  - i32 全部数值指令：clz / ctz / popcnt / add / sub / mul / div_s / div_u / rem_s / rem_u /
  *    and / or / xor / shl / shr_s / shr_u / rotl / rotr、eqz 与全部有符号/无符号比较
  *  - i32.extend8_s、i32.extend16_s
- *  - i32.load8_u、i32.store8
+ *  - i32.load / i32.load8_s / i32.load8_u / i32.load16_s / i32.load16_u、
+ *    i32.store / i32.store8 / i32.store16
  *
- * 尚未支持：i64 / f32 / f64、32 位以上访存、`br_table`、`call_indirect`、
+ * 尚未支持：i64 / f32 / f64、64 位访存、`br_table`、
  * `memory.size` / `memory.grow`、引用类型指令。遇到时会抛出带指令名的异常。
  *
  * 语义严格按规范实现，包括除零 / 溢出 / 越界 / unreachable 的 trap。
@@ -74,15 +84,23 @@ interface DecodedBody {
 export class MiniInterpreter {
   private readonly module: WasmModule;
   private readonly host: HostCallback;
+  /** v5 才需要；未提供时遇到 `env.step` 导入会报错。 */
+  private readonly step: StepCallback | undefined;
   /** 本次顶层调用的步数上限，测试可传更小的值。 */
   private readonly maxSteps: number;
   /** 本次顶层调用已执行的指令步数（嵌套函数调用共享）。 */
   private steps = 0;
 
-  constructor(module: WasmModule, host: HostCallback, maxSteps = MAX_STEPS) {
+  constructor(
+    module: WasmModule,
+    host: HostCallback,
+    maxSteps = MAX_STEPS,
+    step?: StepCallback,
+  ) {
     this.module = module;
     this.host = host;
     this.maxSteps = maxSteps;
+    this.step = step;
   }
 
   /** 入口：调用函数索引 funcIdx，参数为 arg0，结果由 host 回调读取内存得到。 */
@@ -195,6 +213,75 @@ export class MiniInterpreter {
       const values = takeTop(arity);
       truncate(height);
       for (const value of values) push(value);
+    };
+
+    /** `call` 与 `call_indirect` 共用的函数调用。 */
+    const callFunction = (callee: number, expected: FuncType | null): void => {
+      const calleeType = this.module.funcType(callee);
+      if (calleeType === null) {
+        throw new Error(`缺少函数 #${callee} 的签名`);
+      }
+      if (expected !== null && !sameFuncType(expected, calleeType)) {
+        throw new WasmTrapError("indirect call type mismatch");
+      }
+
+      if (callee < this.module.numImportedFuncs) {
+        if (
+          calleeType.paramCount === HOST_PARAM_COUNT &&
+          calleeType.resultCount === 0
+        ) {
+          const valueLen = pop();
+          const valuePtr = pop();
+          const ckeyLen = pop();
+          const ckeyPtr = pop();
+          this.host(ckeyPtr, ckeyLen, valuePtr, valueLen);
+          return;
+        }
+        if (calleeType.paramCount === 2 && calleeType.resultCount === 1) {
+          // v5：env.step(i32 index, i32 state) -> i32
+          if (this.step === undefined) {
+            throw new Error(
+              `导入函数 #${callee} 需要 env.step 回调，当前调用未提供`,
+            );
+          }
+          const state = pop();
+          const index = pop();
+          push(this.step(index, state) | 0);
+          return;
+        }
+        throw new Error(
+          `不支持的导入函数 #${callee}：仅支持 env.auth(i32,i32,i32,i32) 与 env.step(i32,i32)->i32`,
+        );
+      }
+
+      const calleeBodyIdx = this.module.codeIndexOf(callee);
+      if (calleeBodyIdx < 0 || calleeBodyIdx >= this.module.bodies.length) {
+        throw new Error(`函数索引越界: #${callee}`);
+      }
+      for (const param of calleeType.params) {
+        this.module.requireI32(param, `被调用函数 #${callee} 的参数类型`);
+      }
+      if (calleeType.resultCount > 1) {
+        throw new Error(
+          `被调用函数 #${callee} 有 ${calleeType.resultCount} 个返回值`,
+        );
+      }
+      for (const result of calleeType.results) {
+        this.module.requireI32(result, `被调用函数 #${callee} 的返回类型`);
+      }
+      const argv = new Array<number>(calleeType.paramCount);
+      for (let i = argv.length - 1; i >= 0; i--) argv[i] = pop();
+      const calleeLocals = new Int32Array(
+        argv.length + this.module.extraLocalsCount[calleeBodyIdx],
+      );
+      calleeLocals.set(argv);
+      const results = this.invokeBody(
+        callee,
+        calleeBodyIdx,
+        calleeLocals,
+        callDepth + 1,
+      );
+      for (const value of results) push(value);
     };
 
     const binary = (op: (x: number, y: number) => number): void => {
@@ -336,67 +423,21 @@ export class MiniInterpreter {
           pc = ops.length;
           continue;
 
-        case 0x10: {
+        case 0x10:
           // call
-          const callee = imms[pc];
-          if (callee < this.module.numImportedFuncs) {
-            const calleeType = this.module.funcType(callee);
-            if (calleeType === null) {
-              throw new Error(`缺少导入函数 #${callee} 的签名`);
-            }
-            if (
-              calleeType.paramCount !== HOST_PARAM_COUNT ||
-              calleeType.resultCount !== 0
-            ) {
-              throw new Error(
-                `不支持的导入函数 #${callee}：仅支持 env.auth(i32,i32,i32,i32)`,
-              );
-            }
-            const valueLen = pop();
-            const valuePtr = pop();
-            const ckeyLen = pop();
-            const ckeyPtr = pop();
-            this.host(ckeyPtr, ckeyLen, valuePtr, valueLen);
-          } else {
-            const calleeBodyIdx = this.module.codeIndexOf(callee);
-            if (
-              calleeBodyIdx < 0 ||
-              calleeBodyIdx >= this.module.bodies.length
-            ) {
-              throw new Error(`函数索引越界: #${callee}`);
-            }
-            const calleeType = this.module.funcType(callee);
-            if (calleeType === null) {
-              throw new Error(`缺少函数 #${callee} 的签名`);
-            }
-            for (const param of calleeType.params) {
-              this.module.requireI32(param, `被调用函数 #${callee} 的参数类型`);
-            }
-            if (calleeType.resultCount > 1) {
-              throw new Error(
-                `被调用函数 #${callee} 有 ${calleeType.resultCount} 个返回值`,
-              );
-            }
-            for (const result of calleeType.results) {
-              this.module.requireI32(
-                result,
-                `被调用函数 #${callee} 的返回类型`,
-              );
-            }
-            const argv = new Array<number>(calleeType.paramCount);
-            for (let i = argv.length - 1; i >= 0; i--) argv[i] = pop();
-            const calleeLocals = new Int32Array(
-              argv.length + this.module.extraLocalsCount[calleeBodyIdx],
-            );
-            calleeLocals.set(argv);
-            const results = this.invokeBody(
-              callee,
-              calleeBodyIdx,
-              calleeLocals,
-              callDepth + 1,
-            );
-            for (const value of results) push(value);
+          callFunction(imms[pc], null);
+          break;
+        case 0x11: {
+          // call_indirect：按类型索引校验，再从间接调用表取函数索引。
+          const expected = this.module.types[imms[pc]];
+          if (expected === undefined) {
+            throw new Error(`间接调用缺少类型 #${imms[pc]}`);
           }
+          const callee = this.module.tableEntry(pop());
+          if (callee === null) {
+            throw new WasmTrapError("undefined element");
+          }
+          callFunction(callee, expected);
           break;
         }
 
@@ -426,13 +467,35 @@ export class MiniInterpreter {
           break;
         }
 
-        // ---------- 内存（8 位）----------
+        // ---------- 内存（i32 读写）----------
+        case 0x28:
+          push(this.loadInt32(this.effectiveAddress(pop(), imms[pc])));
+          break;
+        case 0x2c:
+          push(this.loadInt8Signed(this.effectiveAddress(pop(), imms[pc])));
+          break;
         case 0x2d:
           push(this.loadUnsigned8(this.effectiveAddress(pop(), imms[pc])));
           break;
+        case 0x2e:
+          push(this.loadInt16Signed(this.effectiveAddress(pop(), imms[pc])));
+          break;
+        case 0x2f:
+          push(this.loadInt16Unsigned(this.effectiveAddress(pop(), imms[pc])));
+          break;
+        case 0x36: {
+          const value = pop();
+          this.storeInt32(this.effectiveAddress(pop(), imms[pc]), value);
+          break;
+        }
         case 0x3a: {
           const value = pop();
           this.store8(this.effectiveAddress(pop(), imms[pc]), value);
+          break;
+        }
+        case 0x3b: {
+          const value = pop();
+          this.storeInt16(this.effectiveAddress(pop(), imms[pc]), value);
           break;
         }
 
@@ -595,8 +658,22 @@ export class MiniInterpreter {
           imm = reader.s33();
           arity = this.module.blockArity(imm);
           break;
+        case 0x11: {
+          imm = reader.u32(); // 类型索引
+          const tableIdx = reader.u32();
+          if (tableIdx !== 0) {
+            throw new Error(`不支持的间接调用表索引 #${tableIdx}`);
+          }
+          break;
+        }
+        case 0x28:
+        case 0x2c:
         case 0x2d:
+        case 0x2e:
+        case 0x2f:
+        case 0x36:
         case 0x3a:
+        case 0x3b:
           reader.u32(); // align
           imm = reader.u32(); // offset
           break;
@@ -628,8 +705,8 @@ export class MiniInterpreter {
     const label = name.length === 0 ? "" : ` (${name})`;
     return new Error(
       `不支持的 Wasm 指令 0x${hex(op)}${label}，函数体偏移 ${offset}。` +
-        "当前引擎已支持 i32 全部数值指令与控制流；" +
-        "i64 / f32 / f64 / 32 位以上访存 / br_table / call_indirect / " +
+        "当前引擎已支持 i32 全部数值指令、i32 读写、call 与 call_indirect；" +
+        "i64 / f32 / f64 / 64 位访存 / br_table / " +
         "memory.size / memory.grow 尚未实现。",
     );
   }
@@ -652,6 +729,55 @@ export class MiniInterpreter {
     }
     this.module.memory[address] = value & 0xff;
   }
+
+  /** 访存前检查 `[address, address + length)` 是否都在线性内存内。 */
+  private requireRange(address: number, length: number): void {
+    if (address < 0 || address + length > this.module.memory.length) {
+      throw new WasmTrapError("out of bounds memory access");
+    }
+  }
+
+  private loadInt8Signed(address: number): number {
+    return (this.loadUnsigned8(address) << 24) >> 24;
+  }
+
+  private loadInt16Unsigned(address: number): number {
+    this.requireRange(address, 2);
+    const memory = this.module.memory;
+    return memory[address] | (memory[address + 1] << 8);
+  }
+
+  private loadInt16Signed(address: number): number {
+    return (this.loadInt16Unsigned(address) << 16) >> 16;
+  }
+
+  private loadInt32(address: number): number {
+    this.requireRange(address, 4);
+    const memory = this.module.memory;
+    return (
+      memory[address] |
+      (memory[address + 1] << 8) |
+      (memory[address + 2] << 16) |
+      (memory[address + 3] << 24) |
+      0
+    );
+  }
+
+  private storeInt16(address: number, value: number): void {
+    this.requireRange(address, 2);
+    const memory = this.module.memory;
+    memory[address] = value & 0xff;
+    memory[address + 1] = (value >>> 8) & 0xff;
+  }
+
+  private storeInt32(address: number, value: number): void {
+    this.requireRange(address, 4);
+    const memory = this.module.memory;
+    memory[address] = value & 0xff;
+    memory[address + 1] = (value >>> 8) & 0xff;
+    memory[address + 2] = (value >>> 16) & 0xff;
+    memory[address + 3] = (value >>> 24) & 0xff;
+  }
 }
 
 /**
@@ -662,15 +788,32 @@ export function run(
   module: WasmModule,
   hash: number,
   host: HostCallback,
+  step?: StepCallback,
 ): void {
-  const interpreter = new MiniInterpreter(module, host);
+  const interpreter = new MiniInterpreter(module, host, MAX_STEPS, step);
   const runIdx =
     module.runFuncIdx >= 0 ? module.runFuncIdx : module.numImportedFuncs;
   interpreter.run(runIdx, hash);
 }
 
-/** i32.rotl：与 Kotlin 的 Int.rotateLeft 一致（移位距离先与 31 取模）。 */
-function rotateLeft32(x: number, y: number): number {
+/** 两个函数签名是否完全一致（`call_indirect` 的类型检查）。 */
+function sameFuncType(a: FuncType, b: FuncType): boolean {
+  if (a.paramCount !== b.paramCount || a.resultCount !== b.resultCount) {
+    return false;
+  }
+  for (let i = 0; i < a.params.length; i++) {
+    if (a.params[i] !== b.params[i]) return false;
+  }
+  for (let i = 0; i < a.results.length; i++) {
+    if (a.results[i] !== b.results[i]) return false;
+  }
+  return true;
+}
+
+/** i32.rotl：与 Kotlin 的 Int.rotateLeft 一致（移位距离先与 31 取模）。 */ function rotateLeft32(
+  x: number,
+  y: number,
+): number {
   const shift = y & 31;
   return (x << shift) | (x >>> (32 - shift));
 }
@@ -735,20 +878,6 @@ function describeInstruction(op: number): string {
   switch (op) {
     case 0x0e:
       return "br_table";
-    case 0x11:
-      return "call_indirect";
-    case 0x28:
-      return "i32.load";
-    case 0x2c:
-      return "i32.load8_s";
-    case 0x2e:
-      return "i32.load16_s";
-    case 0x2f:
-      return "i32.load16_u";
-    case 0x36:
-      return "i32.store";
-    case 0x3b:
-      return "i32.store16";
     case 0x3c:
     case 0x3d:
     case 0x3e:
