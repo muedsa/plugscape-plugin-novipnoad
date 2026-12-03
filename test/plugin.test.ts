@@ -24,7 +24,6 @@ import {
   PLAY_URL,
   SITE_URL,
 } from "../src/consts.ts";
-import { parseHtml } from "../src/html.ts";
 import source from "../src/index.ts";
 import { streamKindOf } from "../src/util.ts";
 import {
@@ -44,6 +43,7 @@ import {
   SEARCH_HTML,
   VIDEO_URL_JSON,
 } from "./fixtures.ts";
+import { createDomNative } from "./mock-dom.ts";
 
 type Route = MockResponse | ((request: MockRequest) => MockResponse);
 
@@ -91,7 +91,8 @@ function withHost(
   options: Parameters<typeof createMockHost>[0],
   body: (host: MockHost) => Promise<void>,
 ): Promise<void> {
-  const host = createMockHost(options);
+  // Node 没有宿主 DOM，注入由 node-html-parser 模拟的 dom.* 实现。
+  const host = createMockHost({ native: createDomNative(), ...options });
   return body(host).finally(() => host.restore());
 }
 
@@ -355,9 +356,11 @@ describe("目录与渠道", () => {
     }));
 
   test("parseNextPage 读取 nextpostslink", () => {
-    assert.equal(parseNextPage(parseHtml(CATALOG_PAGE1_HTML), 1), 2);
-    assert.equal(parseNextPage(parseHtml(CATALOG_PAGE2_HTML), 2), 3);
-    assert.equal(parseNextPage(parseHtml(CATALOG_LAST_HTML), 56), null);
+    assert.equal(parseNextPage("https://www.novipnoad.uk/movie/page/2/", 1), 2);
+    assert.equal(parseNextPage("/movie/page/3/", 2), 3);
+    // 末页没有 nextpostslink；游标不前进时也返回 null。
+    assert.equal(parseNextPage("", 56), null);
+    assert.equal(parseNextPage("/movie/page/2/", 2), null);
   });
 
   test("清单里每个渠道都对应首页一个栏目", () => {

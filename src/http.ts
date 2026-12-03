@@ -1,6 +1,10 @@
-import { http, SourceError } from "@plugscape/sdk";
+import {
+  type DomQueries,
+  type DomResult,
+  http,
+  SourceError,
+} from "@plugscape/sdk";
 import { CHROME_USER_AGENT, REQUEST_TIMEOUT_MS, SEC_CH_UA } from "./consts.ts";
-import { type HtmlDocument, parseHtml } from "./html.ts";
 import { loggableUrl } from "./logging.ts";
 
 /**
@@ -71,10 +75,31 @@ export async function requestText(
   return response.text ?? "";
 }
 
-/** 请求并解析 HTML 页面。 */
-export async function requestHtml(
+/**
+ * 请求页面并在宿主侧完成解析与字段抽取。
+ *
+ * HTML 不进入插件运行环境，插件只拿到声明式查询的结果；
+ * 非 2xx 或没有可解析正文时抛出 NETWORK 错误。
+ */
+export async function requestDom<Q extends DomQueries>(
   url: string,
+  queries: Q,
   options: RequestOptions = {},
-): Promise<HtmlDocument> {
-  return parseHtml(await requestText(url, options));
+): Promise<DomResult<Q>> {
+  const response = await http.fetchDom(url, {
+    request: {
+      headers: buildHeaders(options),
+      timeoutMs: options.timeoutMs ?? REQUEST_TIMEOUT_MS,
+      charset: "auto",
+    },
+    queries,
+  });
+  if (
+    response.status < 200 ||
+    response.status >= 300 ||
+    response.data === null
+  ) {
+    throw statusError(response.status, url);
+  }
+  return response.data;
 }

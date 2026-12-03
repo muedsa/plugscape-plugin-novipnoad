@@ -1,4 +1,5 @@
 import {
+  type DomQueries,
   type Episode,
   type MediaDetail,
   type MediaRow,
@@ -7,10 +8,10 @@ import {
 } from "@plugscape/sdk";
 import { CATEGORY_VALUES } from "./catalog.ts";
 import { CARD_ASPECT, IMAGE_HEADERS, SITE_URL } from "./consts.ts";
-import type { HtmlDocument, HtmlElement } from "./html.ts";
-import { requestHtml } from "./http.ts";
+import { extractDom, normalizeText, rowText } from "./html.ts";
+import { requestText } from "./http.ts";
 import { logFailure, logStep, truncate } from "./logging.ts";
-import { parseCards } from "./media.ts";
+import { CARD_FIELDS, parseCardRows } from "./media.ts";
 import { absolutizeUrl, toPath } from "./util.ts";
 
 interface PlayInfo {
@@ -24,6 +25,51 @@ interface PlayInfo {
  */
 const PLAY_INFO_REGEX =
   /<script>\s*window\.playInfo\s*=\s*(\{[\s\S]*?\})\s*;\s*<\/script>/;
+
+/**
+ * 详情页字段查询。
+ * 简介用 `ownText`：站点把 `<style>`/`<script>` 内联进简介段落，
+ * 只取直属文本节点即可避开它们，与原先的 `cleanText` 语义一致。
+ */
+const DETAIL_QUERIES = {
+  container: {
+    select: "#content .video-item",
+    limit: 1,
+    fields: { title: { select: "h1", read: "text" } },
+  },
+  image: {
+    select: 'meta[property="og:image"]',
+    limit: 1,
+    fields: { content: { read: "absUrl", attr: "content" } },
+  },
+  description: {
+    select: "#content .video-item .item-content p",
+    limit: 1,
+    fields: { text: { read: "ownText" } },
+  },
+  tags: {
+    select: "#content .video-item .item-content .item-tax-list a",
+    fields: { text: { read: "text" } },
+  },
+  nav: {
+    select: "#content .simple-navigation .row .simple-navigation-item",
+    fields: {
+      href: { select: "a", read: "absUrl", attr: "href" },
+      title: { select: ".simple-navigation-item-content h4", read: "text" },
+    },
+  },
+  related: {
+    select: "#content .related-single .smart-box-content .video-item",
+    fields: CARD_FIELDS,
+  },
+  episodes: {
+    select: "#content .tm-multilink .multilink-btn[data-vid]",
+    fields: {
+      vid: { read: "attr", attr: "data-vid" },
+      title: { read: "text" },
+    },
+  },
+} as const satisfies DomQueries;
 
 /**
  * 站点的 playInfo 不是严格 JSON：键名没有引号，例如
@@ -71,25 +117,15 @@ function readPlayInfo(html: string): PlayInfo | null {
 }
 
 /**
- * 简介：只取第一段 `.item-content p`（站点把简介放在这里），
- * 站点的 `<style>`/`<script>` 也内联在同一段里，必须跳过。
- * 分类与标签单独放进 `tags`，不再拼进正文。
- */
-function readDescription(container: HtmlElement, fallback: string): string {
-  const paragraph = container.selectFirst(".item-content p")?.cleanText ?? "";
-  return paragraph || fallback;
-}
-
-/**
  * 播放信息：`vid` 非空表示单集，否则用 `.tm-multilink` 的多集按钮。
  * `extras` 里带 vid/pkey/ref，取流时原样传给播放接口。
  */
 function readEpisodes(
-  document: HtmlDocument,
+  playInfo: PlayInfo | null,
   title: string,
   pageUrl: string,
+  buttons: readonly { vid: string; title: string }[],
 ): Episode[] {
-  const playInfo = readPlayInfo(document.source);
   const vid = playInfo?.vid?.trim() ?? "";
   const pkey = playInfo?.pkey?.trim() ?? "";
   const episodes: Episode[] = [];
@@ -100,43 +136,25 @@ function readEpisodes(
       title,
       extras: { vid, pkey, ref: pageUrl },
     });
-  } else {
-    const used = new Set<string>();
-    document
-      .select("#content .tm-multilink .multilink-btn[data-vid]")
-      .forEach((button, position) => {
-        const buttonVid = button.attr("data-vid")?.trim() ?? "";
-        if (!buttonVid) return;
-        // 少数页面的按钮会复用同一个 vid，保证剧集 ID 在线路内唯一。
-        let id = buttonVid;
-        while (used.has(id)) id = `${buttonVid}#${position + 1}`;
-        used.add(id);
-        episodes.push({
-          id,
-          title: button.text || `第${position + 1}集`,
-          index: position + 1,
-          extras: { vid: buttonVid, pkey, ref: pageUrl },
-        });
-      });
+    return episodes;
   }
 
+  const used = new Set<string>();
+  buttons.forEach((button, position) => {
+    const buttonVid = button.vid.trim();
+    if (!buttonVid) return;
+    // 少数页面的按钮会复用同一个 vid，保证剧集 ID 在线路内唯一。
+    let id = buttonVid;
+    while (used.has(id)) id = `${buttonVid}#${position + 1}`;
+    used.add(id);
+    episodes.push({
+      id,
+      title: button.title || `第${position + 1}集`,
+      index: position + 1,
+      extras: { vid: buttonVid, pkey, ref: pageUrl },
+    });
+  });
   return episodes;
-}
-
-/**
- * 分类与标签。站点把「Category: 电影」「Tags: 历史, 战争」渲染成
- * `.item-tax-list` 里的链接，直接取链接文本即可，不必解析中文标签名。
- */
-function readTags(container: HtmlElement): string[] {
-  const tags: string[] = [];
-  const seen = new Set<string>();
-  for (const anchor of container.select(".item-content .item-tax-list a")) {
-    const text = anchor.text;
-    if (!text || seen.has(text)) continue;
-    seen.add(text);
-    tags.push(text);
-  }
-  return tags;
 }
 
 /**
@@ -147,19 +165,18 @@ function readTags(container: HtmlElement): string[] {
  * Kotlin 原实现在两处都判断了 `navItemCards.isEmpty()`，导致「关联视频」永远不会出现；
  * 这里按各自列表是否为空判断，属于对原实现的修正。
  */
-function readDetailRows(document: HtmlDocument): MediaRow[] {
+function readDetailRows(
+  nav: readonly { href: string; title: string }[],
+  relatedCards: MediaSummary[],
+): MediaRow[] {
   const rows: MediaRow[] = [];
 
   const navCards: MediaSummary[] = [];
   const seenNav = new Set<string>();
-  for (const item of document.select(
-    "#content .simple-navigation .row .simple-navigation-item",
-  )) {
+  for (const item of nav) {
+    const href = item.href.trim();
+    const navTitle = item.title;
     // 站点会留空占位（没有上一篇或下一篇时没有子元素）。
-    if (item.children.length === 0) continue;
-    const href = item.selectFirst("a")?.attr("href")?.trim() ?? "";
-    const navTitle =
-      item.selectFirst(".simple-navigation-item-content h4")?.text ?? "";
     if (!href || !navTitle) continue;
     const id = toPath(href);
     if (!id || seenNav.has(id)) continue;
@@ -175,10 +192,6 @@ function readDetailRows(document: HtmlDocument): MediaRow[] {
     });
   }
 
-  const related = document.selectFirst(
-    "#content .related-single .smart-box-content",
-  );
-  const relatedCards = related ? parseCards(related) : [];
   if (relatedCards.length > 0) {
     rows.push({
       id: "detail-related",
@@ -216,25 +229,22 @@ export async function getDetail(id: string): Promise<MediaDetail> {
 
 async function readDetail(path: string, started: number): Promise<MediaDetail> {
   const pageUrl = `${SITE_URL}${path}`;
-  const document = await requestHtml(pageUrl, { referer: `${SITE_URL}/` });
+  // playInfo 只在原始 HTML 的 script 里，需要文本；DOM 字段交给宿主抽取。
+  const html = await requestText(pageUrl, { referer: `${SITE_URL}/` });
+  const data = await extractDom(html, DETAIL_QUERIES, pageUrl);
 
-  const container = document.selectFirst("#content .video-item");
-  if (!container) {
+  if (data.container.length === 0) {
     throw new SourceError(
       "PARSE",
       "获取作品详情失败：缺少 #content .video-item",
     );
   }
-  const title = container.selectFirst("h1")?.text ?? "";
+  const title = normalizeText(rowText(data.container[0].title));
   if (!title) {
     throw new SourceError("PARSE", "获取作品标题失败");
   }
 
-  const imageUrl =
-    document
-      .selectFirst('meta[property="og:image"]')
-      ?.attr("content")
-      ?.trim() ?? "";
+  const imageUrl = rowText(data.image[0]?.content).trim();
   const image = imageUrl
     ? {
         url: absolutizeUrl(imageUrl, pageUrl),
@@ -243,10 +253,35 @@ async function readDetail(path: string, started: number): Promise<MediaDetail> {
       }
     : undefined;
 
-  const episodes = readEpisodes(document, title, pageUrl);
-  const tags = readTags(container);
-  const rows = readDetailRows(document);
-  const description = readDescription(container, title);
+  const tags: string[] = [];
+  const seenTags = new Set<string>();
+  for (const row of data.tags) {
+    const tag = normalizeText(rowText(row.text));
+    if (!tag || seenTags.has(tag)) continue;
+    seenTags.add(tag);
+    tags.push(tag);
+  }
+
+  const playInfo = readPlayInfo(html);
+  const episodes = readEpisodes(
+    playInfo,
+    title,
+    pageUrl,
+    data.episodes.map((row) => ({
+      vid: rowText(row.vid),
+      title: normalizeText(rowText(row.title)),
+    })),
+  );
+  const rows = readDetailRows(
+    data.nav.map((row) => ({
+      href: rowText(row.href),
+      title: normalizeText(rowText(row.title)),
+    })),
+    parseCardRows(data.related),
+  );
+  // 简介缺失时退回标题，保证详情页有正文可展示。
+  const description =
+    normalizeText(rowText(data.description[0]?.text)) || title;
 
   // 没有 playInfo 的页面会返回「能看但播不了」的详情，日志里要能区分这种情况。
   logStep("detail", "详情解析完成", {

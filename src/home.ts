@@ -1,8 +1,16 @@
-import { type MediaRow, SourceError } from "@plugscape/sdk";
+import { type DomQueries, type MediaRow, SourceError } from "@plugscape/sdk";
 import { SITE_URL } from "./consts.ts";
-import { requestHtml } from "./http.ts";
+import { requestDom } from "./http.ts";
 import { logFailure, logStep } from "./logging.ts";
-import { parseSmartBox } from "./media.ts";
+import { CARD_FIELDS, parseSmartBoxRow } from "./media.ts";
+
+const HOME_QUERIES = {
+  sections: {
+    select: "#body #content .smart-box[id]",
+    fields: { title: { select: ".smart-box-head h2", read: "text" } },
+    lists: { cards: { select: ".video-item", fields: CARD_FIELDS } },
+  },
+} as const satisfies DomQueries;
 
 /**
  * 插件首页：解析站首页带标题的栏目块（`#body #content .smart-box[id]`）。
@@ -11,23 +19,22 @@ import { parseSmartBox } from "./media.ts";
 export async function home(): Promise<{ rows: MediaRow[] }> {
   const started = Date.now();
   try {
-    const document = await requestHtml(`${SITE_URL}/`, {
+    const data = await requestDom(`${SITE_URL}/`, HOME_QUERIES, {
       referer: `${SITE_URL}/`,
     });
-    const boxes = document.select("#body #content .smart-box[id]");
-    if (boxes.length === 0) {
+    if (data.sections.length === 0) {
       throw new SourceError("PARSE", "未找到首页栏目：站点模板可能已改版");
     }
 
-    const rows = boxes
-      .map((box, index) => parseSmartBox(box, `home-${index + 1}`))
+    const rows = data.sections
+      .map((section, index) => parseSmartBoxRow(section, `home-${index + 1}`))
       .filter((row): row is MediaRow => row !== null);
     if (rows.length === 0) {
       throw new SourceError("PARSE", "首页栏目没有可展示的卡片");
     }
 
     logStep("home", "首页解析完成", {
-      boxes: boxes.length,
+      boxes: data.sections.length,
       rows: rows.length,
       cards: rows.reduce((total, row) => total + row.items.length, 0),
       elapsedMs: Date.now() - started,

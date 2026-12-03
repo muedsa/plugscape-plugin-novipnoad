@@ -186,24 +186,24 @@ importers:
   .:
     dependencies:
       '@plugscape/sdk':
-        specifier: npm:@muedsa/plugscape-sdk@2.0.0
-        version: '@muedsa/plugscape-sdk@2.0.0'
-      node-html-parser:
-        specifier: ^9.0.7
-        version: 9.0.7
+        specifier: npm:@muedsa/plugscape-sdk@3.0.0
+        version: '@muedsa/plugscape-sdk@3.0.0'
     devDependencies:
       '@biomejs/biome':
         specifier: 2.6.9
         version: 2.6.9
       '@plugscape/testing':
-        specifier: npm:@muedsa/plugscape-testing@2.0.0
-        version: '@muedsa/plugscape-testing@2.0.0'
+        specifier: npm:@muedsa/plugscape-testing@3.0.0
+        version: '@muedsa/plugscape-testing@3.0.0'
       '@types/node':
         specifier: ^24.19.4
         version: 24.19.4
       esbuild:
         specifier: 0.28.2
         version: 0.28.2
+      node-html-parser:
+        specifier: ^9.0.7
+        version: 9.0.7
       typescript:
         specifier: ^7.0.2
         version: 7.0.2
@@ -448,11 +448,11 @@ packages:
   '@jridgewell/trace-mapping@0.3.31':
     resolution: {integrity: sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw==}
 
-  '@muedsa/plugscape-sdk@2.0.0':
-    resolution: {integrity: sha512-C1AGaMu/FHjKyq75wwOrQ3GApaWiX6zZo3o5IGScenl4BIBYFzdzDSf0Vtd4CoA6UJpkQkxxCvk3mp9xVA5viw==, tarball: https://npm.pkg.github.com/download/@muedsa/plugscape-sdk/2.0.0/aa33a38db5bfea7dd12028856134cb95de1257d2}
+  '@muedsa/plugscape-sdk@3.0.0':
+    resolution: {integrity: sha512-0inMjZ6wZHxqOAFSQ4yK7iJ6h/1RcYHC3pFM7jPuMumMKbm0IkCjZcJgMWkADXa51MIlvZJ17njm4rjqgZYDTw==, tarball: https://npm.pkg.github.com/download/@muedsa/plugscape-sdk/3.0.0/516b45b6bbdfff604cc6b5c2a928e12d0c2b8aa9}
 
-  '@muedsa/plugscape-testing@2.0.0':
-    resolution: {integrity: sha512-f0p0+ssuTT+n5avMZdblNT6lfEe6X7CM3D/kstGjtkfGciqYqTJ1tftaNXQiRcdIRbiZk01lwzjkK+VSHFK+eQ==, tarball: https://npm.pkg.github.com/download/@muedsa/plugscape-testing/2.0.0/5964d8a7bdadfa797359846f0ea225179286a284}
+  '@muedsa/plugscape-testing@3.0.0':
+    resolution: {integrity: sha512-EL9SV+Q4FGR7WDqDca0VaE97b6agrCRd90vuBSX1jFQP7u9sB2bGYcPq6o5FsBtryEktBavSNrloM68ZkFIZLg==, tarball: https://npm.pkg.github.com/download/@muedsa/plugscape-testing/3.0.0/c1083ef4d2819ef3227d1c8866267e9127f124bd}
 
   '@oxc-project/types@0.160.0':
     resolution: {integrity: sha512-gw4k9syEmnckbOgw2A2FU1TBDdX9hfwV9jEn/uio65pguPzwWiXQS3OIJDMEhv9m06tj9XiEe6RoD0YA+LgreA==}
@@ -1141,11 +1141,11 @@ snapshots:
       '@jridgewell/resolve-uri': 3.1.3
       '@jridgewell/sourcemap-codec': 1.6.0
 
-  '@muedsa/plugscape-sdk@2.0.0': {}
+  '@muedsa/plugscape-sdk@3.0.0': {}
 
-  '@muedsa/plugscape-testing@2.0.0':
+  '@muedsa/plugscape-testing@3.0.0':
     dependencies:
-      '@plugscape/sdk': '@muedsa/plugscape-sdk@2.0.0'
+      '@plugscape/sdk': '@muedsa/plugscape-sdk@3.0.0'
 
   '@oxc-project/types@0.160.0': {}
 

@@ -22,14 +22,14 @@
   "author": "MUEDSA",
   "license": "MIT",
   "dependencies": {
-    "@plugscape/sdk": "npm:@muedsa/plugscape-sdk@2.0.0",
-    "node-html-parser": "^9.0.7"
+    "@plugscape/sdk": "npm:@muedsa/plugscape-sdk@3.0.0"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.9",
-    "@plugscape/testing": "npm:@muedsa/plugscape-testing@2.0.0",
+    "@plugscape/testing": "npm:@muedsa/plugscape-testing@3.0.0",
     "@types/node": "^24.19.4",
     "esbuild": "0.28.2",
+    "node-html-parser": "^9.0.7",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"
   },

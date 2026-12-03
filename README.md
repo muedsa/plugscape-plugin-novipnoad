@@ -26,7 +26,7 @@ pnpm run package      # 生成 dist/plugscape-plugin-novipnoad-1.0.1.zip
 
 `@plugscape/sdk` 与 `@plugscape/testing` 来自 GitHub Packages，首次安装需要具有 `read:packages` 权限的 `NODE_AUTH_TOKEN`。项目 `.npmrc` 只声明了 `@muedsa` 的 registry；pnpm 会忽略仓库级的 token 配置，请把 `//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}` 放进用户级 `.npmrc`，或通过环境变量提供令牌。
 
-构建使用 esbuild 把 `node-html-parser` 打进单文件 ESM，只保留 `@plugscape/sdk` 为外部依赖。
+构建使用 esbuild 打包为单文件 ESM，只保留 `@plugscape/sdk` 为外部依赖；HTML 解析与选择器查询交给宿主提供的 `dom` 能力，产物不含第三方解析库。
 
 ### 测试
 

@@ -1,13 +1,14 @@
 import {
   type CatalogConfig,
   type CatalogPage,
+  type DomQueries,
   SourceError,
 } from "@plugscape/sdk";
 import { SITE_URL } from "./consts.ts";
-import type { HtmlDocument } from "./html.ts";
-import { requestHtml } from "./http.ts";
+import { rowText } from "./html.ts";
+import { requestDom } from "./http.ts";
 import { logFailure, logStep } from "./logging.ts";
-import { parseCards } from "./media.ts";
+import { CARD_FIELDS, parseCardRows } from "./media.ts";
 
 /** 站点分类，取值与 URL 路径一致。 */
 const CATEGORIES = [
@@ -31,6 +32,19 @@ const ORDERS = [
 
 const DEFAULT_CATEGORY = "movie";
 const DEFAULT_ORDER = "date";
+
+const CATALOG_QUERIES = {
+  listing: { select: "#body #content .video-listing-content", limit: 1 },
+  cards: {
+    select: "#body #content .video-listing-content .video-item",
+    fields: CARD_FIELDS,
+  },
+  nextHref: {
+    select: "#content .wp-pagenavi .nextpostslink[href]",
+    limit: 1,
+    fields: { href: { read: "attr", attr: "href" } },
+  },
+} as const satisfies DomQueries;
 
 /** 详情页路径的第一段就是分类，用它拒绝不属于本站的资源地址。 */
 export const CATEGORY_VALUES: readonly string[] = CATEGORIES.map(
@@ -98,23 +112,14 @@ function catalogUrl(category: string, orderby: string, page: number): string {
   return `${SITE_URL}/${category}/page/${page}/?orderby=${orderby}`;
 }
 
-function pagerScope(document: HtmlDocument) {
-  return (
-    document.selectFirst("#body #content .wp-pagenavi") ??
-    document.selectFirst("#content .wp-pagenavi")
-  );
-}
-
 /**
  * 从分页栏的「下一页」链接里读出页码。
  * Kotlin 原实现在找不到链接时回退成 1，会让宿主反复请求第一页；这里改为返回 null 表示末页。
  */
 export function parseNextPage(
-  document: HtmlDocument,
+  href: string,
   currentPage: number,
 ): number | null {
-  const anchor = pagerScope(document)?.selectFirst(".nextpostslink[href]");
-  const href = anchor?.attr("href") ?? "";
   const match = /\/page\/(\d+)/.exec(href);
   if (!match) return null;
   const page = Number(match[1]);
@@ -136,19 +141,22 @@ export async function catalog(
     orderby = pickOrder(selection?.orderby?.[0]);
     page = parseCursor(cursor);
 
-    const document = await requestHtml(catalogUrl(category, orderby, page), {
-      referer: `${SITE_URL}/`,
-    });
-    const scope = document.selectFirst("#body #content .video-listing-content");
-    const next = parseNextPage(document, page);
-    const items = scope ? parseCards(scope) : [];
+    const data = await requestDom(
+      catalogUrl(category, orderby, page),
+      CATALOG_QUERIES,
+      { referer: `${SITE_URL}/` },
+    );
+    const items = parseCardRows(data.cards);
+    const next = data.nextHref[0]
+      ? parseNextPage(rowText(data.nextHref[0].href), page)
+      : null;
     // 列表为空但页面正常时通常是该分类/页码确实没有内容，日志里留下面包屑。
     logStep("catalog", "目录加载完成", {
       category,
       orderby,
       page,
       items: items.length,
-      hasListing: scope !== null,
+      hasListing: data.listing.length > 0,
       next,
       elapsedMs: Date.now() - started,
     });
