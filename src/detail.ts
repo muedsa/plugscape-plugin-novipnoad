@@ -1,4 +1,5 @@
 import {
+  type DanmakuDescriptor,
   type DomQueries,
   type Episode,
   type MediaDetail,
@@ -12,7 +13,12 @@ import { extractDom, normalizeText, rowText } from "./html.ts";
 import { requestText } from "./http.ts";
 import { logFailure, logStep, truncate } from "./logging.ts";
 import { CARD_FIELDS, parseCardRows } from "./media.ts";
-import { parseTitle } from "./title.ts";
+import {
+  episodeNumberFrom,
+  parseTitle,
+  stripMatchSuffix,
+  trailingEpisodeNumber,
+} from "./title.ts";
 import { absolutizeUrl, toPath } from "./util.ts";
 
 interface PlayInfo {
@@ -117,6 +123,22 @@ function readPlayInfo(html: string): PlayInfo | null {
   };
 }
 
+/** 弹弹play 匹配声明：作品名 + 集数 + 数据库（动画用 anime，其余 tmdb）。 */
+interface DanmakuMatchInput {
+  title: string;
+  db: "anime" | "tmdb";
+}
+
+function dandanplay(
+  match: DanmakuMatchInput,
+  episode: number,
+): DanmakuDescriptor {
+  return {
+    type: "dandanplay",
+    match: { title: match.title, episode, db: match.db },
+  };
+}
+
 /**
  * 播放信息：`vid` 非空表示单集，否则用 `.tm-multilink` 的多集按钮。
  * `extras` 里带 vid/pkey/ref，取流时原样传给播放接口。
@@ -126,6 +148,7 @@ function readEpisodes(
   title: string,
   pageUrl: string,
   buttons: readonly { vid: string; title: string }[],
+  match: DanmakuMatchInput,
 ): Episode[] {
   const vid = playInfo?.vid?.trim() ?? "";
   const pkey = playInfo?.pkey?.trim() ?? "";
@@ -135,6 +158,8 @@ function readEpisodes(
     episodes.push({
       id: vid,
       title,
+      // 单集作品：标题结尾是纯数字时按该数字匹配，否则按第 1 集。
+      danmaku: dandanplay(match, trailingEpisodeNumber(title) ?? 1),
       extras: { vid, pkey, ref: pageUrl },
     });
     return episodes;
@@ -148,10 +173,16 @@ function readEpisodes(
     let id = buttonVid;
     while (used.has(id)) id = `${buttonVid}#${position + 1}`;
     used.add(id);
+    const episodeTitle = button.title || `第${position + 1}集`;
+    // 多集作品：从剧集标题取数字（E02 → 2、E08 End → 8），取不到用序号。
     episodes.push({
       id,
-      title: button.title || `第${position + 1}集`,
+      title: episodeTitle,
       index: position + 1,
+      danmaku: dandanplay(
+        match,
+        episodeNumberFrom(episodeTitle) ?? position + 1,
+      ),
       extras: { vid: buttonVid, pkey, ref: pageUrl },
     });
   });
@@ -272,6 +303,12 @@ async function readDetail(path: string, started: number): Promise<MediaDetail> {
   for (const part of parsed.subtitle.split("/")) addTag(part);
 
   const playInfo = readPlayInfo(html);
+  // 分类决定弹弹play 数据库：动画用 anime，其余用 tmdb。
+  const category = path.split("/")[1]?.toLowerCase() ?? "";
+  const danmakuMatch: DanmakuMatchInput = {
+    title: stripMatchSuffix(title),
+    db: category === "anime" ? "anime" : "tmdb",
+  };
   const episodes = readEpisodes(
     playInfo,
     title,
@@ -280,6 +317,7 @@ async function readDetail(path: string, started: number): Promise<MediaDetail> {
       vid: rowText(row.vid),
       title: normalizeText(rowText(row.title)),
     })),
+    danmakuMatch,
   );
   const rows = readDetailRows(
     data.nav.map((row) => ({
@@ -297,6 +335,8 @@ async function readDetail(path: string, started: number): Promise<MediaDetail> {
     path,
     episodes: episodes.length,
     hasPlayInfo: episodes.length > 0,
+    danmakuDb: danmakuMatch.db,
+    danmakuTitle: danmakuMatch.title,
     tags: tags.length,
     rows: rows.length,
     descriptionLength: description.length,

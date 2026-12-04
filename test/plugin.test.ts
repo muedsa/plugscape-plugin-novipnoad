@@ -474,6 +474,15 @@ describe("详情", () => {
           "nduE%2FFvbYvPSDux2ER0DIt0EKfVEn6G%2BlPYQCpO%2FBi4%3D",
         );
         assert.equal(episode?.extras?.ref, `${SITE_URL}/movie/155144.html`);
+        // 单集电影：弹幕按标题匹配，年份已去掉，集数按 1。
+        assert.deepEqual(episode?.danmaku, {
+          type: "dandanplay",
+          match: {
+            title: "蚊子杯：最后一役",
+            episode: 1,
+            db: "tmdb",
+          },
+        });
 
         assert.deepEqual(
           detail.rows?.map((row) => [row.id, row.title, row.layout]),
@@ -525,6 +534,62 @@ describe("详情", () => {
           episodes[0].extras?.pkey,
           "hnAxu1nOmjmIbB%2FuWcqTxC9M%2FYapVkpFwEGvmNfwXeA%3D",
         );
+        // 多集：集数取剧集标题里的数字，作品名去掉 (8集全)。
+        assert.deepEqual(
+          episodes.map((episode) => episode.danmaku),
+          [
+            {
+              type: "dandanplay",
+              match: { title: "末路兼职", episode: 1, db: "tmdb" },
+            },
+            {
+              type: "dandanplay",
+              match: { title: "末路兼职", episode: 2, db: "tmdb" },
+            },
+          ],
+        );
+      },
+    ));
+
+  test("动画分类使用 anime 数据库", () =>
+    withHost(
+      {
+        http: handler({
+          [`${SITE_URL}/anime/154887.html`]: { text: DETAIL_SERIES_HTML },
+        }),
+      },
+      async (host) => {
+        const detail = await host.call<MediaDetail>(source, "getDetail", [
+          "/anime/154887.html",
+        ]);
+        assert.deepEqual(detail.episodes?.[0].danmaku, {
+          type: "dandanplay",
+          match: { title: "末路兼职", episode: 1, db: "anime" },
+        });
+      },
+    ));
+
+  test("单集标题结尾数字作为集数", () =>
+    withHost(
+      {
+        http: handler({
+          [`${SITE_URL}/movie/155144.html`]: {
+            text: DETAIL_MOVIE_HTML.replace(
+              "蚊子杯：最后一役 (2026)",
+              "蚊子杯：最后一役 7",
+            ),
+          },
+        }),
+      },
+      async (host) => {
+        const detail = await host.call<MediaDetail>(source, "getDetail", [
+          "/movie/155144.html",
+        ]);
+        assert.equal(detail.title, "蚊子杯：最后一役 7");
+        assert.deepEqual(detail.episodes?.[0].danmaku, {
+          type: "dandanplay",
+          match: { title: "蚊子杯：最后一役", episode: 7, db: "tmdb" },
+        });
       },
     ));
 
