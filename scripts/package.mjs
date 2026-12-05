@@ -63,7 +63,6 @@ const files = [
   { name: "plugin.json", path: MANIFEST_PATH },
   { name: entry, path: entryPath },
   { name: "LICENSE", path: "LICENSE" },
-  { name: "THIRD_PARTY_NOTICES.md", path: "THIRD_PARTY_NOTICES.md" },
 ];
 
 const output = `dist/plugscape-plugin-novipnoad-${manifest.version}.zip`;

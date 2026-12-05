@@ -44,7 +44,6 @@ await mkdir("dist", { recursive: true });
 await Promise.all([
   copyFile("plugin.json", "dist/plugin.json"),
   copyFile("LICENSE", "dist/LICENSE"),
-  copyFile("THIRD_PARTY_NOTICES.md", "dist/THIRD_PARTY_NOTICES.md"),
 ]);
 
 if (!existsSync(BUNDLE)) {
