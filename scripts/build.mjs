@@ -3,12 +3,15 @@ import { existsSync } from "node:fs";
 import { copyFile, mkdir, readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
+// 脚本放在 scripts/ 下，统一切到仓库根目录，下面的相对路径才与调用位置无关。
+process.chdir(fileURLToPath(new URL("..", import.meta.url)));
+
 const BUNDLE = "dist/main.js";
 
 /** 通过 esbuild 命令行构建；避免在受限环境中使用会开启管道的 JS API。 */
 function runEsbuild() {
   const cli = fileURLToPath(
-    new URL("./node_modules/esbuild/bin/esbuild", import.meta.url),
+    new URL("../node_modules/esbuild/bin/esbuild", import.meta.url),
   );
   const args = [
     cli,
