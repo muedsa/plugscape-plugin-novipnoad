@@ -5,7 +5,7 @@ import {
   SourceError,
 } from "@plugscape/sdk";
 import { CHROME_USER_AGENT, PLAY_HOST, PLAY_URL, SITE_URL } from "./consts.ts";
-import { decryptJsonText } from "./decrypt.ts";
+import { decryptJson } from "./decrypt.ts";
 import { requestText } from "./http.ts";
 import { logFailure, loggableUrl, logStep } from "./logging.ts";
 import { absolutizeUrl, streamKindOf } from "./util.ts";
@@ -207,9 +207,7 @@ async function resolveStream(
     step = "解密播放信息";
     let info: VideoUrlInfo;
     try {
-      info = JSON.parse(
-        decryptJsonText(encryptedVideoUrl, PLAY_HOST),
-      ) as VideoUrlInfo;
+      info = await decryptJson<VideoUrlInfo>(encryptedVideoUrl, PLAY_HOST);
     } catch (error) {
       throw new SourceError(
         "PARSE",

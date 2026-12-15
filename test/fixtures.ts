@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { PLAY_HOST } from "../src/consts.ts";
-import { deriveRc4Key, keyHash, rc4 } from "../src/decrypt.ts";
+import { deriveRc4Key, keyHash } from "../src/decrypt.ts";
 
 /** 测试使用的站点页面片段。结构取自 2026-12-01 实际抓取的 NO视频 页面。 */
 
@@ -321,8 +321,39 @@ function base64Encode(bytes: Uint8Array): string {
 }
 
 /**
- * 用插件的 RC4 实现加密播放信息，供取流测试构造 `JSON.decrypt(...)` 的入参。
- * RC4 是对称算法，`decryptJsonText` 能把它解回 JSON。
+ * 测试专用的标准 RC4（加解密同一运算）。
+ * 生产代码已改用宿主 `binary.transform`，这里只负责构造 `JSON.decrypt(...)` 的入参。
+ */
+function rc4Encrypt(key: Uint8Array, data: Uint8Array): void {
+  const state = new Uint8Array(256);
+  for (let index = 0; index < 256; index += 1) state[index] = index;
+
+  let j = 0;
+  for (let index = 0; index < 256; index += 1) {
+    j =
+      (j + (state[index] as number) + (key[index % key.length] as number)) &
+      0xff;
+    const temp = state[index] as number;
+    state[index] = state[j] as number;
+    state[j] = temp;
+  }
+
+  let i = 0;
+  j = 0;
+  for (let index = 0; index < data.length; index += 1) {
+    i = (i + 1) & 0xff;
+    const si = state[i] as number;
+    j = (j + si) & 0xff;
+    const sj = state[j] as number;
+    state[i] = sj;
+    state[j] = si;
+    data[index] = (data[index] as number) ^ (state[(si + sj) & 0xff] as number);
+  }
+}
+
+/**
+ * 用与插件相同的密钥派生加密播放信息，供取流测试构造 `JSON.decrypt(...)` 的入参。
+ * RC4 是对称算法，`decryptJson` 能把它解回 JSON。
  */
 export function encryptJsonText(
   plaintext: string,
@@ -330,7 +361,7 @@ export function encryptJsonText(
 ): string {
   const bytes = new TextEncoder().encode(plaintext);
   const key = deriveRc4Key(keyHash(new TextEncoder().encode(host)));
-  rc4(key, bytes);
+  rc4Encrypt(key, bytes);
   return base64Encode(bytes);
 }
 

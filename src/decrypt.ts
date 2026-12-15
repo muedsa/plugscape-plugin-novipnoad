@@ -1,3 +1,5 @@
+import { binary } from "@plugscape/sdk";
+
 /**
  * `JsonDecrypt` 的 TypeScript 移植：播放器把 `JSON.decrypt()` 的结果用 RC4 加密，
  * 密钥由访问页面的 host 派生。
@@ -37,15 +39,6 @@ function latin1Bytes(value: string): Uint8Array {
     out[i] = value.charCodeAt(i) & 0xff;
   }
   return out;
-}
-
-function decodeBase64(value: string): Uint8Array {
-  const binary = atob(value);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i += 1) {
-    bytes[i] = binary.charCodeAt(i) & 0xff;
-  }
-  return bytes;
 }
 
 /** 由 host 计算 16 位密钥哈希，与 Kotlin `JsonDecrypt.keyHash` 一致。 */
@@ -110,44 +103,28 @@ export function deriveRc4Key(hash: number): Uint8Array {
   return out;
 }
 
-/** 标准 RC4，原地修改 `data`。 */
-export function rc4(key: Uint8Array, data: Uint8Array): void {
-  const s = new Uint8Array(256);
-  for (let i = 0; i < 256; i += 1) s[i] = i;
-
-  let j = 0;
-  for (let i = 0; i < 256; i += 1) {
-    j = (j + (s[i] as number) + (key[i % key.length] as number)) & 0xff;
-    const tmp = s[i] as number;
-    s[i] = s[j] as number;
-    s[j] = tmp;
-  }
-
-  let i = 0;
-  j = 0;
-  for (let k = 0; k < data.length; k += 1) {
-    i = (i + 1) & 0xff;
-    const si = s[i] as number;
-    j = (j + si) & 0xff;
-    const sj = s[j] as number;
-    s[i] = sj;
-    s[j] = si;
-    data[k] = (data[k] as number) ^ (s[(si + sj) & 0xff] as number);
-  }
-}
-
 /**
- * 解密播放器返回的密文：Base64 → RC4 → UTF-8。
+ * 解密播放器返回的密文并解析 JSON：Base64 → RC4 → UTF-8 → JSON。
+ *
+ * 四步都是标准数据处理，交给宿主 `binary.transform` 一次完成，
+ * 插件侧只保留自定义的 16 位哈希与 RC4 密钥派生。
+ *
  * `host` 传播放器页面的 `location.host`（本插件固定为 `PLAY_HOST`）。
  */
-export function decryptJsonText(ciphertext: string, host: string): string {
+export async function decryptJson<T>(
+  ciphertext: string,
+  host: string,
+): Promise<T> {
   if (!ciphertext) throw new Error("播放地址密文为空");
-  const data = decodeBase64(ciphertext);
   const key = deriveRc4Key(keyHash(latin1Bytes(host)));
   try {
-    rc4(key, data);
+    return (await binary.transform(ciphertext, [
+      { op: "base64Decode" },
+      { op: "decrypt", cipher: { name: "RC4" }, key },
+      { op: "decodeText", encoding: "utf-8" },
+      { op: "parseJson" },
+    ] as const)) as T;
   } finally {
     key.fill(0);
   }
-  return new TextDecoder("utf-8").decode(data);
 }
