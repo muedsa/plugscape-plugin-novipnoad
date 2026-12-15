@@ -52,6 +52,22 @@ export class Reader {
     return result | 0;
   }
 
+  /** 读有符号 LEB128（64 位），用于 i64.const 与 i64 全局初始值。 */
+  s64(): bigint {
+    let result = 0n;
+    let shift = 0n;
+    let b = 0;
+    do {
+      b = this.u8();
+      result |= BigInt(b & 0x7f) << shift;
+      shift += 7n;
+    } while ((b & 0x80) !== 0);
+    if (shift < 64n && (b & 0x40) !== 0) {
+      result |= -1n << shift;
+    }
+    return BigInt.asIntN(64, result);
+  }
+
   /**
    * 读有符号 LEB128，最多 33 位（blocktype 的编码）。
    *

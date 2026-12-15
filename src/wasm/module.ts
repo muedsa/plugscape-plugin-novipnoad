@@ -59,18 +59,22 @@ export function valTypeName(valType: number): string {
  * 其他段按长度跳过。
  */
 export class WasmModule {
-  /** 线性内存，固定 1 页（65536 字节）。 */
-  readonly memory: Uint8Array;
+  /** 线性内存，初始 1 页（65536 字节）；支持 `memory.grow`。 */
+  memory: Uint8Array;
   /** 每个定义函数的 body（不含 local 声明）。 */
   readonly bodies: Uint8Array[] = [];
   /** 每个函数额外声明的 local 数量。 */
   readonly extraLocalsCount: number[] = [];
+  /** 每个函数体的额外局部变量类型（按声明展开，用于 i64 局部变量零初始化）。 */
+  readonly extraLocalTypes: number[][] = [];
   /** Type 段。 */
   readonly types: FuncType[] = [];
   /** 导出名 -> 函数索引。 */
   readonly exports: Map<string, number> = new Map();
   /** 间接调用表；值为函数索引，-1 表示未初始化（null）。 */
   table: number[] = [];
+  /** 全局变量（仅 i32），初值取自 Global 段。 */
+  readonly globals: number[] = [];
 
   /** 函数索引（导入函数在前）-> Type 段下标。 */
   private readonly funcTypeIndices: number[] = [];
@@ -79,6 +83,8 @@ export class WasmModule {
   numImportedFuncs = 0;
   /** 导出 `run` 的函数索引，找不到为 -1。 */
   runFuncIdx = -1;
+  /** Start 段指定的初始化函数索引；没有则为 -1。v6 的 wasm 会在 start 里改写全局变量。 */
+  startFuncIdx = -1;
 
   constructor(input: Uint8Array) {
     this.memory = new Uint8Array(MEMORY_SIZE);
@@ -108,8 +114,14 @@ export class WasmModule {
         case 4:
           this.parseTable(r);
           break;
+        case 6:
+          this.parseGlobals(r);
+          break;
         case 7:
           this.parseExport(r);
+          break;
+        case 8:
+          this.startFuncIdx = r.u32();
           break;
         case 9:
           this.parseElement(r);
@@ -187,8 +199,10 @@ export class WasmModule {
 
   /** 断言值类型是 i32，否则抛出带位置说明的错误。 */
   requireI32(valType: number, what: string): void {
-    if (valType !== I32) {
-      throw new Error(`${what} 为 ${valTypeName(valType)}，当前引擎仅支持 i32`);
+    if (valType !== I32 && valType !== I64) {
+      throw new Error(
+        `${what} 为 ${valTypeName(valType)}，当前引擎仅支持 i32/i64`,
+      );
     }
   }
 
@@ -246,6 +260,31 @@ export class WasmModule {
   private parseTable(r: Reader): void {
     const count = r.u32();
     for (let i = 0; i < count; i++) this.readTableType(r);
+  }
+
+  /** 全局段：支持 i32 / i64 全局，初值为 `const; end`。 */
+  private parseGlobals(r: Reader): void {
+    const count = r.u32();
+    for (let i = 0; i < count; i++) {
+      const valueType = r.u8();
+      this.requireI32(valueType, "全局变量类型");
+      r.u8(); // mutability
+      const op = r.u8();
+      let value: number;
+      if (valueType === I64) {
+        if (op !== 0x42) {
+          throw new Error(`不支持的全局变量初始表达式 0x${op.toString(16)}`);
+        }
+        value = r.s64() as unknown as number;
+      } else {
+        if (op !== 0x41) {
+          throw new Error(`不支持的全局变量初始表达式 0x${op.toString(16)}`);
+        }
+        value = r.s32();
+      }
+      if (r.u8() !== 0x0b) throw new Error("全局变量初始表达式缺少 end");
+      this.globals.push(value);
+    }
   }
 
   /** 读取表定义（元素类型 funcref + limits），并按最小长度分配间接调用表。 */
@@ -342,15 +381,18 @@ export class WasmModule {
 
       const localDecl = r.u32();
       let extra = 0;
+      const localTypes: number[] = [];
       for (let j = 0; j < localDecl; j++) {
         const n = r.u32();
-        r.u8(); // valtype
+        const valType = r.u8();
         extra += n;
+        for (let k = 0; k < n; k++) localTypes.push(valType);
       }
 
       const codeLen = bodyStart + bodySize - r.pos;
       this.bodies.push(r.bytes(codeLen));
       this.extraLocalsCount.push(extra);
+      this.extraLocalTypes.push(localTypes);
     }
   }
 

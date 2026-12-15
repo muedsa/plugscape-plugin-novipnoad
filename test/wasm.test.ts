@@ -20,6 +20,12 @@ import {
   WasmTrapError,
 } from "../src/wasm/interpreter.ts";
 import { WasmModule } from "../src/wasm/module.ts";
+import {
+  isV6Script,
+  parseV6Script,
+  v6Imports,
+  v6Seed,
+} from "../src/wasm/v6.ts";
 
 /** 测试资源路径；用 URL 而不是 __dirname，宿主与 Node 都能解析。 */
 function fixture(name: string): URL {
@@ -28,6 +34,30 @@ function fixture(name: string): URL {
 
 const integrityJs = readFileSync(fixture("integrity-v4.js"), "utf8");
 const integrityV5Js = readFileSync(fixture("integrity-v5.js"), "utf8");
+const integrityV6Js = readFileSync(fixture("integrity-v6.js"), "utf8");
+const integrityV7Js = readFileSync(fixture("integrity-v7.js"), "utf8");
+const integrityV8Js = readFileSync(fixture("integrity-v8.js"), "utf8");
+
+/** 线上第 8 版（负数种子初值 + 旋转/取模新公式）的黄金值，抓取于 2026-12-15。 */
+const GOLDEN_V8_VALUES = [23093, 8841, 207, 160, 761084358];
+const GOLDEN_V8_SEED = 1198223298;
+const GOLDEN_V8_CKEY = "a4a832c707ef01840c43f35f82a07e5fa21e286b";
+const GOLDEN_V8_VKEY =
+  '{"ref":"https://www.novipnoad.uk/movie/155291.html","ip":"180.165.28.183","time":"1797307987"}';
+
+/** 线上第 7 版（随机标识符 + 新公式）的黄金值，抓取于 2026-12-15。 */
+const GOLDEN_V7_VALUES = [45, 31309, -24474, 440029344, 161];
+const GOLDEN_V7_SEED = 1936894581;
+const GOLDEN_V7_CKEY = "4811e011c7f2fa9cfc448fb000832c590f192f4a";
+const GOLDEN_V7_VKEY =
+  '{"ref":"https://www.novipnoad.uk/movie/155049.html","ip":"180.165.28.183","time":"1797306195"}';
+
+/** 线上第 6 版（XOR 字符串表 + k25 动态指纹）的黄金值，抓取于 2026-12-15。 */
+const GOLDEN_V6_VALUES = [1163271109, 3666, 144, 34423, 194];
+const GOLDEN_V6_SEED = -1879888724;
+const GOLDEN_V6_CKEY = "8faa1ee2974b6d3e93383dba01f7d395f439202e";
+const GOLDEN_V6_VKEY =
+  '{"ref":"https://www.novipnoad.uk/movie/155300.html","ip":"180.165.28.183","time":"1797301370"}';
 
 /** 线上第 5 版（数组指纹）的黄金值，抓取于 2026-12-03。 */
 const GOLDEN_V5_VALUES = [136, 60338, 41697, 156, 85879];
@@ -149,6 +179,237 @@ describe("v5 数组指纹", () => {
 
   test("v4 脚本仍走 v4 分支", () => {
     assert.equal(deriveCkeyVkey(integrityJs).variant, "v4");
+  });
+});
+
+describe("v6 XOR 字符串表与 k25 指纹", () => {
+  test("识别 v6 且不误判 v4/v5", () => {
+    assert.equal(isV6Script(integrityV6Js), true);
+    assert.equal(isV6Script(integrityJs), false);
+    assert.equal(isV6Script(integrityV5Js), false);
+    // 能被 v5 识别器匹配的脚本不允许被 v6 抢先认领
+    assert.equal(isFingerprintArrayScript(integrityV6Js), false);
+  });
+
+  test("解析字符串表、wasm 分片与 k25 指纹", () => {
+    const parsed = parseV6Script(integrityV6Js);
+    assert.deepEqual(parsed.values, GOLDEN_V6_VALUES);
+    assert.equal(parsed.strings[42], "WebAssembly");
+    assert.equal(parsed.strings[49], "dg");
+    assert.equal(parsed.runExport, "dg");
+    // wasm 魔数 \0asm，共 1055 字节
+    assert.deepEqual(
+      Array.from(parsed.wasmBytes.slice(0, 4)),
+      [0x00, 0x61, 0x73, 0x6d],
+    );
+    assert.equal(parsed.wasmBytes.length, 1055);
+  });
+
+  test("v6 种子哈希与脚本一致", () => {
+    assert.equal(v6Seed(integrityV6Js, GOLDEN_V6_VALUES), GOLDEN_V6_SEED);
+  });
+
+  test("v6 两个导入函数与脚本原公式一致", () => {
+    const values = GOLDEN_V6_VALUES;
+    const indexOf = (index: number): number =>
+      values[
+        ((index % values.length) + values.length) % values.length
+      ] as number;
+    const referenceHulj = (rJ: number, hoO: number, v0w: number): number => {
+      const xG = indexOf(rJ * 1 + 1) | 0;
+      let p = hoO | 0;
+      p = (Math.imul(p, 1743418385) ^ xG) | 0;
+      p = (Math.imul(p ^ v0w, 1905098921) ^ 877475016) | 0;
+      p = (p >>> 3) | (p << 29);
+      p = (p << 8) | (p >>> 24);
+      p = (p >>> 6) | (p << 26);
+      return p | 0;
+    };
+    const referenceXugo = (q6: number, RP6B: number): number => {
+      const ZV = indexOf(RP6B * 5 + 1) | 0;
+      let j = q6 | 0;
+      j = (Math.imul(j, 2090586565) ^ ZV) | 0;
+      j = (j + Math.imul(RP6B, 2063904731)) | 0;
+      j = (Math.imul(j, 210932693) ^ ZV) | 0;
+      j = j ^ (j >>> 20);
+      return j | 0;
+    };
+
+    const { hulj, xugo } = v6Imports(integrityV6Js, values);
+    for (const [a, b, c] of [
+      [0, GOLDEN_V6_SEED, 0],
+      [0, GOLDEN_V6_SEED, 36412664],
+      [2, -2037529570, -835758811],
+      [123456789, 987654321, -1],
+    ] as const) {
+      assert.equal(
+        hulj(a, b, c),
+        referenceHulj(a, b, c),
+        `hulj(${a},${b},${c})`,
+      );
+    }
+    for (const [a, b] of [
+      [0, 1],
+      [1795526639, 1],
+      [-1, 2],
+    ] as const) {
+      assert.equal(xugo(a, b), referenceXugo(a, b), `xugo(${a},${b})`);
+    }
+  });
+
+  test("派生 v6 黄金 ckey/vkey（覆盖 start 段与 i64 指令）", () => {
+    const keys = deriveCkeyVkey(integrityV6Js);
+    assert.equal(keys.variant, "v6+");
+    assert.deepEqual(keys.values, GOLDEN_V6_VALUES);
+    assert.equal(keys.fingerprint, null);
+    assert.equal(keys.ckey, GOLDEN_V6_CKEY);
+    assert.equal(keys.vkey, GOLDEN_V6_VKEY);
+  });
+});
+
+describe("v7 随机标识符与结构变化", () => {
+  test("v7 同样走结构化解析，不走 v5 分支", () => {
+    assert.equal(isV6Script(integrityV7Js), true);
+    assert.equal(isFingerprintArrayScript(integrityV7Js), false);
+  });
+
+  test("解析 v7 字符串表、wasm 与 k25", () => {
+    const parsed = parseV6Script(integrityV7Js);
+    assert.deepEqual(parsed.values, GOLDEN_V7_VALUES);
+    assert.equal(parsed.runExport, "db");
+    assert.equal(parsed.strings[46], "q3");
+    assert.equal(parsed.wasmBytes.length, 1048);
+    assert.deepEqual(
+      Array.from(parsed.wasmBytes.slice(0, 4)),
+      [0x00, 0x61, 0x73, 0x6d],
+    );
+  });
+
+  test("v7 种子哈希与原生审计一致", () => {
+    assert.equal(v6Seed(integrityV7Js, GOLDEN_V7_VALUES), GOLDEN_V7_SEED);
+  });
+
+  test("派生 v7 黄金 ckey/vkey", () => {
+    const keys = deriveCkeyVkey(integrityV7Js);
+    assert.equal(keys.variant, "v6+");
+    assert.deepEqual(keys.values, GOLDEN_V7_VALUES);
+    assert.equal(keys.fingerprint, null);
+    assert.equal(keys.ckey, GOLDEN_V7_CKEY);
+    assert.equal(keys.vkey, GOLDEN_V7_VKEY);
+  });
+});
+
+describe("v8 负数种子初值与旋转/取模公式", () => {
+  test("v8 走同一结构化解析，不走 v5 分支", () => {
+    assert.equal(isV6Script(integrityV8Js), true);
+    assert.equal(isFingerprintArrayScript(integrityV8Js), false);
+  });
+
+  test("解析 v8 的 k25、wasm 与导出名", () => {
+    const parsed = parseV6Script(integrityV8Js);
+    assert.deepEqual(parsed.values, GOLDEN_V8_VALUES);
+    assert.equal(parsed.runExport, "yxio");
+    assert.equal(parsed.wasmBytes.length, 1050);
+    assert.equal(parsed.strings[15], "div");
+  });
+
+  test("v8 种子哈希（负数初值）与黄金值一致", () => {
+    assert.equal(v6Seed(integrityV8Js, GOLDEN_V8_VALUES), GOLDEN_V8_SEED);
+  });
+
+  test("派生 v8 黄金 ckey/vkey", () => {
+    const keys = deriveCkeyVkey(integrityV8Js);
+    assert.equal(keys.variant, "v6+");
+    assert.deepEqual(keys.values, GOLDEN_V8_VALUES);
+    assert.equal(keys.fingerprint, null);
+    assert.equal(keys.ckey, GOLDEN_V8_CKEY);
+    assert.equal(keys.vkey, GOLDEN_V8_VKEY);
+  });
+
+  test("整体重命名标识符后仍能解析出同样的指纹与 ckey", () => {
+    const renames: Array<[string, string]> = [
+      ["Q55", "Rk7"],
+      ["zL", "bx"],
+      ["Tds", "cc"],
+      ["FS", "Yy"],
+      ["gk$J", "rEd"],
+    ];
+    let renamed = integrityV8Js;
+    for (const [from, to] of renames) {
+      renamed = renamed.replace(
+        new RegExp(`\\b${from.replace("$", "\\$")}\\b`, "g"),
+        to,
+      );
+    }
+    const parsed = parseV6Script(renamed);
+    assert.deepEqual(parsed.values, GOLDEN_V8_VALUES);
+    assert.equal(deriveCkeyVkey(renamed).ckey, GOLDEN_V8_CKEY);
+  });
+});
+
+describe("线上实际响应中的多种随机变体", () => {
+  const variants = [
+    {
+      name: "v9（grid + CSS 变量）",
+      file: "integrity-v9.js",
+      values: [839383736, 6761, 187, 17702, 151],
+      seed: 1481751705,
+      ckey: "94ea63b3502d215450b6465aa2fe30d7344425cc",
+      vkey: '{"ref":"https://www.novipnoad.uk/movie/155291.html","ip":"180.165.28.183","time":"1797315253"}',
+    },
+    {
+      name: "v10（grid + #id/>/:nth-child）",
+      file: "integrity-v10.js",
+      values: [143, 58034, 112667, 154, 1066998685],
+      seed: 591996611,
+      ckey: "91be974b4b040a8477b31b4da8d6946cd8acf31d",
+      vkey: '{"ref":"https://www.novipnoad.uk/movie/155291.html","ip":"180.165.28.183","time":"1797315322"}',
+    },
+    {
+      name: "v11（块级布局与属性选择器）",
+      file: "integrity-v11.js",
+      values: [20290, 208, 191, 2590, 1162812674],
+      seed: 1454401644,
+      ckey: "cab1e0ee88c59457ccc6f404cca00d9051e357fe",
+      vkey: '{"ref":"https://www.novipnoad.uk/movie/155291.html","ip":"180.165.28.183","time":"1797315802"}',
+    },
+    {
+      name: "v12（短 IP，vkey 92 字节）",
+      file: "integrity-v12.js",
+      values: [554649242, 156, 129955, 26511, 146],
+      seed: 709307364,
+      ckey: "681f061a84627386e5a0d19971701bb71ad8cf40",
+      vkey: '{"ref":"https://www.novipnoad.uk/movie/155291.html","ip":"223.166.17.2","time":"1797316089"}',
+    },
+    {
+      name: "v13（flex 布局的现场样本）",
+      file: "integrity-v13.js",
+      values: [91306816, 408, 29423, 72, 181],
+      seed: -1814606070,
+      ckey: "45c71b620ef180ddd8fe59f459e72dd48ef88531",
+      vkey: '{"ref":"https://www.novipnoad.uk/movie/155291.html","ip":"180.165.28.183","time":"1797314918"}',
+    },
+  ];
+
+  for (const sample of variants) {
+    test(`${sample.name} 可被同一解析器还原`, () => {
+      const js = readFileSync(fixture(sample.file), "utf8");
+      const parsed = parseV6Script(js);
+      assert.deepEqual(parsed.values, sample.values);
+      assert.equal(v6Seed(js, parsed.values), sample.seed);
+      const keys = deriveCkeyVkey(js);
+      assert.equal(keys.ckey, sample.ckey);
+      assert.equal(keys.vkey, sample.vkey);
+    });
+  }
+
+  test("vkey 长度随 JSON 内容变化（v12 为 92 字节）", () => {
+    const parsed = parseV6Script(
+      readFileSync(fixture("integrity-v12.js"), "utf8"),
+    );
+    assert.equal(parsed.ckeyLength, 40);
+    assert.equal(parsed.vkeyLength, 92);
+    assert.equal(parsed.vkeyOffset, 40);
   });
 });
 
@@ -318,16 +579,13 @@ describe("Wasm 模块解析", () => {
         section(1, [1, 0x60, 0, 0]),
         section(3, [1, 0]),
         section(7, [1, ...nameBytes("run"), 0, 0]),
-        // 函数体：memory.size（当前引擎不支持）
-        section(10, [1, 4, 0, 0x3f, 0x00, 0x0b]),
+        // 函数体：f32.const（当前引擎不支持）
+        section(10, [1, 7, 0, 0x43, 0, 0, 0, 0, 0x0b]),
       ),
     );
     assert.equal(module.exportFunc("run"), 0);
     const interpreter = new MiniInterpreter(module, () => {});
-    assert.throws(
-      () => interpreter.invoke(0, []),
-      /不支持的 Wasm 指令 0x3f \(memory\.size\)/,
-    );
+    assert.throws(() => interpreter.invoke(0, []), /不支持的 Wasm 指令 0x43/);
   });
 });
 

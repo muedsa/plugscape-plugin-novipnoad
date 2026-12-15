@@ -1,5 +1,6 @@
-import type { FuncType, WasmModule } from "./module.ts";
+import { type FuncType, I64, type WasmModule } from "./module.ts";
 import { Reader } from "./reader.ts";
+import type { V6Imports } from "./v6.ts";
 
 /** 宿主导入函数回调：参数为内存中的 (ckeyPtr, ckeyLen, vkeyPtr, vkeyLen)。 */
 export type HostCallback = (
@@ -36,6 +37,10 @@ const MAX_CALL_DEPTH = 512;
 const MAX_STEPS = 50_000_000;
 /** env.auth(i32,i32,i32,i32) 的参数个数。 */
 const HOST_PARAM_COUNT = 4;
+/** wasm 线性内存的页大小。 */
+const MEMORY_PAGE_SIZE = 65536;
+/** memory.grow 允许的最大页数（16 MiB）。 */
+const MAX_MEMORY_PAGES = 256;
 
 const FRAME_BLOCK = 0;
 const FRAME_LOOP = 1;
@@ -59,25 +64,31 @@ interface DecodedBody {
   ops: number[];
   imms: number[];
   arities: number[];
+  /** br_table 的目标表；指令的 imm 是这里的下标。 */
+  tables: number[][];
 }
 
 /**
- * 覆盖 i32 子集 + 结构化控制流的迷你解释器。
+ * 覆盖 i32 子集 + v6 所需 i64 指令 + 结构化控制流的迷你解释器。
  *
  * 已支持的指令：
- *  - 常量 / 局部变量：`i32.const`、`local.get`、`local.set`、`local.tee`
+ *  - 常量 / 局部变量：`i32.const`、`i64.const`、`local.get`、`local.set`、`local.tee`、
+ *    `global.get`、`global.set`
  *  - 栈操作：`drop`、`select`
- *  - 控制流：`block` / `loop` / `if` / `else` / `end` / `br` / `br_if` / `return` / `call` /
- *    `call_indirect`（含间接调用表）、`nop`、`unreachable`；
- *    块可带 0 或 1 个 i32 结果，`br` 会按目标块的元数搬运栈值
+ *  - 控制流：`block` / `loop` / `if` / `else` / `end` / `br` / `br_if` / `br_table` /
+ *    `return` / `call` / `call_indirect`（含间接调用表）、`nop`、`unreachable`；
+ *    块可带 0 或 1 个结果，`br` 会按目标块的元数搬运栈值
  *  - i32 全部数值指令：clz / ctz / popcnt / add / sub / mul / div_s / div_u / rem_s / rem_u /
  *    and / or / xor / shl / shr_s / shr_u / rotl / rotr、eqz 与全部有符号/无符号比较
  *  - i32.extend8_s、i32.extend16_s
  *  - i32.load / i32.load8_s / i32.load8_u / i32.load16_s / i32.load16_u、
- *    i32.store / i32.store8 / i32.store16
+ *    i32.store / i32.store8 / i32.store16、memory.size / memory.grow
+ *  - i64（BigInt 表示）仅实现 v6 wasm 用到的子集：i64.const / add / mul / xor /
+ *    rotl / rotr、i32.wrap_i64、i64.extend_i32_s/u
+ *  - Start 段在入口前执行一次（v6 的 wasm 在这里初始化全局变量）
  *
- * 尚未支持：i64 / f32 / f64、64 位访存、`br_table`、
- * `memory.size` / `memory.grow`、引用类型指令。遇到时会抛出带指令名的异常。
+ * 尚未支持：f32 / f64、64 位访存、i64 比较与除法、引用类型指令。
+ * 遇到时会抛出带指令名的异常。
  *
  * 语义严格按规范实现，包括除零 / 溢出 / 越界 / unreachable 的 trap。
  */
@@ -86,6 +97,8 @@ export class MiniInterpreter {
   private readonly host: HostCallback;
   /** v5 才需要；未提供时遇到 `env.step` 导入会报错。 */
   private readonly step: StepCallback | undefined;
+  /** v6 的两个导入函数（3 参与 2 参），未提供时遇到对应签名会报错。 */
+  private readonly v6: V6Imports | undefined;
   /** 本次顶层调用的步数上限，测试可传更小的值。 */
   private readonly maxSteps: number;
   /** 本次顶层调用已执行的指令步数（嵌套函数调用共享）。 */
@@ -96,16 +109,18 @@ export class MiniInterpreter {
     host: HostCallback,
     maxSteps = MAX_STEPS,
     step?: StepCallback,
+    v6?: V6Imports,
   ) {
     this.module = module;
     this.host = host;
     this.maxSteps = maxSteps;
     this.step = step;
+    this.v6 = v6;
   }
 
   /** 入口：调用函数索引 funcIdx，参数为 arg0，结果由 host 回调读取内存得到。 */
-  run(funcIdx: number, arg0: number): void {
-    this.invoke(funcIdx, [arg0]);
+  run(funcIdx: number, arg0: number): number[] {
+    return this.invoke(funcIdx, [arg0]);
   }
 
   /** 按函数索引调用（供测试与调试），返回 0 或 1 个 i32 结果。 */
@@ -133,10 +148,15 @@ export class MiniInterpreter {
         this.module.requireI32(result, `函数 #${funcIdx} 的返回类型`);
       }
     }
-    const locals = new Int32Array(
-      args.length + this.module.extraLocalsCount[bodyIdx],
-    );
-    locals.set(args);
+    // 不能再用 Int32Array：i64 的局部变量以 BigInt 存储。
+    const extraTypes = this.module.extraLocalTypes[bodyIdx] ?? [];
+    const locals = new Array<number>(args.length + extraTypes.length).fill(0);
+    for (let i = 0; i < args.length; i++) locals[i] = args[i] as number;
+    for (let i = 0; i < extraTypes.length; i++) {
+      if (extraTypes[i] === I64) {
+        locals[args.length + i] = 0n as unknown as number;
+      }
+    }
     // 每次顶层调用重置步数预算；嵌套调用由 invokeBody 复用同一个计数器
     this.steps = 0;
     return this.invokeBody(funcIdx, bodyIdx, locals, 0);
@@ -145,14 +165,16 @@ export class MiniInterpreter {
   private invokeBody(
     funcIdx: number,
     bodyIdx: number,
-    locals: Int32Array,
+    locals: number[],
     callDepth: number,
   ): number[] {
     if (callDepth > MAX_CALL_DEPTH) {
       throw new WasmTrapError("call stack exhausted");
     }
 
-    const { ops, imms, arities } = this.decodeAll(this.module.bodies[bodyIdx]);
+    const { ops, imms, arities, tables } = this.decodeAll(
+      this.module.bodies[bodyIdx],
+    );
     const matchEnd = new Array<number>(ops.length).fill(-1);
     const matchElse = new Array<number>(ops.length).fill(-1);
 
@@ -237,20 +259,36 @@ export class MiniInterpreter {
           this.host(ckeyPtr, ckeyLen, valuePtr, valueLen);
           return;
         }
+        if (calleeType.paramCount === 3 && calleeType.resultCount === 1) {
+          // v6：3 参导入函数 (index, state, value) -> i32
+          if (this.v6 === undefined) {
+            throw new Error(`导入函数 #${callee} 需要 v6 回调，当前调用未提供`);
+          }
+          const value = pop();
+          const state = pop();
+          const index = pop();
+          push(this.v6.hulj(index, state, value) | 0);
+          return;
+        }
         if (calleeType.paramCount === 2 && calleeType.resultCount === 1) {
+          const second = pop();
+          const first = pop();
+          if (this.v6 !== undefined) {
+            // v6：(query, index) -> i32
+            push(this.v6.xugo(first, second) | 0);
+            return;
+          }
           // v5：env.step(i32 index, i32 state) -> i32
           if (this.step === undefined) {
             throw new Error(
               `导入函数 #${callee} 需要 env.step 回调，当前调用未提供`,
             );
           }
-          const state = pop();
-          const index = pop();
-          push(this.step(index, state) | 0);
+          push(this.step(first, second) | 0);
           return;
         }
         throw new Error(
-          `不支持的导入函数 #${callee}：仅支持 env.auth(i32,i32,i32,i32) 与 env.step(i32,i32)->i32`,
+          `不支持的导入函数 #${callee}：仅支持 auth(4 参)、v5 step(2 参) 与 v6 hulj(3 参)/xugo(2 参)`,
         );
       }
 
@@ -271,10 +309,18 @@ export class MiniInterpreter {
       }
       const argv = new Array<number>(calleeType.paramCount);
       for (let i = argv.length - 1; i >= 0; i--) argv[i] = pop();
-      const calleeLocals = new Int32Array(
-        argv.length + this.module.extraLocalsCount[calleeBodyIdx],
-      );
-      calleeLocals.set(argv);
+      const extraTypes = this.module.extraLocalTypes[calleeBodyIdx] ?? [];
+      const calleeLocals = new Array<number>(
+        argv.length + extraTypes.length,
+      ).fill(0);
+      for (let i = 0; i < argv.length; i++) {
+        calleeLocals[i] = argv[i] as number;
+      }
+      for (let i = 0; i < extraTypes.length; i++) {
+        if (extraTypes[i] === I64) {
+          calleeLocals[argv.length + i] = 0n as unknown as number;
+        }
+      }
       const results = this.invokeBody(
         callee,
         calleeBodyIdx,
@@ -419,6 +465,18 @@ export class MiniInterpreter {
             continue;
           }
           break;
+        case 0x0e: {
+          // br_table：i32 下标选表，越界走默认标签
+          const targets = tables[imms[pc]];
+          if (targets === undefined) throw new Error("缺少 br_table 目标表");
+          const index = pop() >>> 0;
+          const depth =
+            index < targets.length - 1
+              ? (targets[index] as number)
+              : (targets[targets.length - 1] as number);
+          pc = doBranch(depth);
+          continue;
+        }
         case 0x0f:
           pc = ops.length;
           continue;
@@ -466,6 +524,26 @@ export class MiniInterpreter {
           push(value);
           break;
         }
+        case 0x23: {
+          const value = this.module.globals[imms[pc]];
+          if (value === undefined) {
+            throw new Error(`全局变量索引越界: #${imms[pc]}`);
+          }
+          push(value);
+          break;
+        }
+        case 0x24: {
+          if (imms[pc] >= this.module.globals.length) {
+            throw new Error(`全局变量索引越界: #${imms[pc]}`);
+          }
+          const value = pop();
+          // i64 全局的值是 BigInt，不能做位运算。
+          this.module.globals[imms[pc]] =
+            typeof value === "bigint"
+              ? (value as unknown as number)
+              : value | 0;
+          break;
+        }
 
         // ---------- 内存（i32 读写）----------
         case 0x28:
@@ -496,6 +574,27 @@ export class MiniInterpreter {
         case 0x3b: {
           const value = pop();
           this.storeInt16(this.effectiveAddress(pop(), imms[pc]), value);
+          break;
+        }
+        case 0x3f:
+          push((this.module.memory.length / MEMORY_PAGE_SIZE) | 0);
+          break;
+        case 0x40: {
+          // memory.grow：返回旧页数，失败返回 -1。上限 256 页（16 MiB）。
+          const delta = pop() >>> 0;
+          const pages = (this.module.memory.length / MEMORY_PAGE_SIZE) | 0;
+          if (delta === 0) {
+            push(pages);
+            break;
+          }
+          if (pages + delta > MAX_MEMORY_PAGES) {
+            push(-1);
+            break;
+          }
+          const grown = new Uint8Array((pages + delta) * MEMORY_PAGE_SIZE);
+          grown.set(this.module.memory);
+          this.module.memory = grown;
+          push(pages);
           break;
         }
 
@@ -596,6 +695,62 @@ export class MiniInterpreter {
           binary(remainderUnsigned); // i32.rem_u
           break;
 
+        // ---------- i64（BigInt 表示，仅实现 v6 用到的子集） ----------
+        case 0x42:
+          push(imms[pc]); // i64.const（imms 里存的是 BigInt）
+          break;
+        case 0x7c: {
+          const y = pop() as unknown as bigint;
+          const x = pop() as unknown as bigint;
+          push((x + y) as unknown as number); // i64.add
+          break;
+        }
+        case 0x7e: {
+          const y = pop() as unknown as bigint;
+          const x = pop() as unknown as bigint;
+          push((x * y) as unknown as number); // i64.mul
+          break;
+        }
+        case 0x85: {
+          const y = pop() as unknown as bigint;
+          const x = pop() as unknown as bigint;
+          push((x ^ y) as unknown as number); // i64.xor
+          break;
+        }
+        case 0x89: {
+          const y = pop() as unknown as bigint;
+          const x = pop() as unknown as bigint;
+          const u = BigInt.asUintN(64, x);
+          const s = y & 63n;
+          const rotated = s === 0n ? u : (u << s) | (u >> (64n - s));
+          push(BigInt.asIntN(64, rotated) as unknown as number); // i64.rotl
+          break;
+        }
+        case 0x8a: {
+          const y = pop() as unknown as bigint;
+          const x = pop() as unknown as bigint;
+          const u = BigInt.asUintN(64, x);
+          const s = y & 63n;
+          const rotated = s === 0n ? u : (u >> s) | (u << (64n - s));
+          push(BigInt.asIntN(64, rotated) as unknown as number); // i64.rotr
+          break;
+        }
+        case 0xa7: {
+          const value = pop() as unknown as bigint;
+          push(Number(BigInt.asIntN(32, value)) | 0); // i32.wrap_i64
+          break;
+        }
+        case 0xac: {
+          const value = pop();
+          push(BigInt(value | 0) as unknown as number); // i64.extend_i32_s
+          break;
+        }
+        case 0xad: {
+          const value = pop();
+          push(BigInt(value >>> 0) as unknown as number); // i64.extend_i32_u
+          break;
+        }
+
         // ---------- 符号扩展 ----------
         case 0xc0:
           push((pop() << 24) >> 24); // i32.extend8_s
@@ -635,6 +790,7 @@ export class MiniInterpreter {
     const ops: number[] = [];
     const imms: number[] = [];
     const arities: number[] = [];
+    const tables: number[][] = [];
     while (!reader.eof()) {
       const opPos = reader.pos;
       const op = reader.u8();
@@ -644,13 +800,28 @@ export class MiniInterpreter {
         case 0x41:
           imm = reader.s32(); // i32.const
           break;
+        case 0x42:
+          // i64.const：BigInt 以 number 形态塞进 imms（只有 i64 指令会读它）。
+          imm = reader.s64() as unknown as number;
+          break;
+        case 0x0e: {
+          // br_table：count 个目标 + 默认目标
+          const count = reader.u32();
+          const targets: number[] = [];
+          for (let i = 0; i <= count; i++) targets.push(reader.u32());
+          imm = tables.length;
+          tables.push(targets);
+          break;
+        }
         case 0x20:
         case 0x21:
         case 0x22:
+        case 0x23:
+        case 0x24:
         case 0x10:
         case 0x0c:
         case 0x0d:
-          imm = reader.u32(); // get/set/tee/call/br/br_if
+          imm = reader.u32(); // get/set/tee/global.get/global.set/call/br/br_if
           break;
         case 0x02:
         case 0x03:
@@ -666,6 +837,10 @@ export class MiniInterpreter {
           }
           break;
         }
+        case 0x3f:
+        case 0x40:
+          reader.u8(); // memory index（只支持 0）
+          break;
         case 0x28:
         case 0x2c:
         case 0x2d:
@@ -688,7 +863,18 @@ export class MiniInterpreter {
         case 0xc1:
           break;
         default:
-          if ((op >= 0x45 && op <= 0x4f) || (op >= 0x67 && op <= 0x78)) {
+          if (
+            (op >= 0x45 && op <= 0x4f) ||
+            (op >= 0x67 && op <= 0x78) ||
+            op === 0x7c ||
+            op === 0x7e ||
+            op === 0x85 ||
+            op === 0x89 ||
+            op === 0x8a ||
+            op === 0xa7 ||
+            op === 0xac ||
+            op === 0xad
+          ) {
             break;
           }
           throw this.unsupported(op, opPos);
@@ -697,7 +883,7 @@ export class MiniInterpreter {
       imms.push(imm);
       arities.push(arity);
     }
-    return { ops, imms, arities };
+    return { ops, imms, arities, tables };
   }
 
   private unsupported(op: number, offset: number): Error {
@@ -705,9 +891,8 @@ export class MiniInterpreter {
     const label = name.length === 0 ? "" : ` (${name})`;
     return new Error(
       `不支持的 Wasm 指令 0x${hex(op)}${label}，函数体偏移 ${offset}。` +
-        "当前引擎已支持 i32 全部数值指令、i32 读写、call 与 call_indirect；" +
-        "i64 / f32 / f64 / 64 位访存 / br_table / " +
-        "memory.size / memory.grow 尚未实现。",
+        "当前引擎已支持 i32 数值指令、i32 读写、memory.size/grow、call 与 call_indirect；" +
+        "i64 / f32 / f64 / 64 位访存 / br_table 尚未实现。",
     );
   }
 
@@ -789,11 +974,18 @@ export function run(
   hash: number,
   host: HostCallback,
   step?: StepCallback,
-): void {
-  const interpreter = new MiniInterpreter(module, host, MAX_STEPS, step);
+  v6?: V6Imports,
+  runIndex?: number,
+): number[] {
+  const interpreter = new MiniInterpreter(module, host, MAX_STEPS, step, v6);
   const runIdx =
-    module.runFuncIdx >= 0 ? module.runFuncIdx : module.numImportedFuncs;
-  interpreter.run(runIdx, hash);
+    runIndex ??
+    (module.runFuncIdx >= 0 ? module.runFuncIdx : module.numImportedFuncs);
+  // Start 段在入口前执行一次（v6 的全局状态在这里初始化）。
+  if (module.startFuncIdx >= 0) {
+    interpreter.invoke(module.startFuncIdx, []);
+  }
+  return interpreter.run(runIdx, hash);
 }
 
 /** 两个函数签名是否完全一致（`call_indirect` 的类型检查）。 */
