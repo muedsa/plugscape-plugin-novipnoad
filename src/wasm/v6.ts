@@ -511,7 +511,9 @@ function findDecoder(js: string): DecoderInfo {
   const maskMatch = new RegExp(
     `\\(\\s*(\\d+)\\s*\\+\\s*${escapeRegExp(param)}\\s*\\*\\s*(\\d+)\\s*\\)\\s*&\\s*255`,
   ).exec(body);
-  const stepMatch = /\w+\s*=\s*\(\s*\w+\s*\+\s*(\d+)\s*\)\s*&\s*255/.exec(body);
+  const stepMatch = /[\w$]+\s*=\s*\(\s*[\w$]+\s*\+\s*(\d+)\s*\)\s*&\s*255/.exec(
+    body,
+  );
   if (maskMatch === null || stepMatch === null) {
     throw new Error("未解析到字符串表的 XOR 参数");
   }

@@ -389,6 +389,14 @@ describe("线上实际响应中的多种随机变体", () => {
       ckey: "45c71b620ef180ddd8fe59f459e72dd48ef88531",
       vkey: '{"ref":"https://www.novipnoad.uk/movie/155291.html","ip":"180.165.28.183","time":"1797314918"}',
     },
+    {
+      name: "v14（flex，解码器步长变量带 $）",
+      file: "integrity-v14.js",
+      values: [147, 42, 532546516, 3159, 101057],
+      seed: -1232351813,
+      ckey: "59d95da4fde763c9406ef8e1400678fb1f53bfef",
+      vkey: '{"ref":"https://www.novipnoad.uk/movie/155049.html","ip":"180.165.28.183","time":"1797323745"}',
+    },
   ];
 
   for (const sample of variants) {
