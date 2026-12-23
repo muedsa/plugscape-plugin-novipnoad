@@ -56,6 +56,14 @@ function remainingTimeout(deadline: number): number {
   return Math.max(MIN_REQUEST_TIMEOUT_MS, deadline - Date.now());
 }
 
+/**
+ * 播放页地址。Kotlin 原实现把 vid/pkey/ref 原样拼进查询串。pkey 本身是 URL 编码过的
+ * （形如 `...%2F...%3D`），再编码一次会让服务端校验失败，因此不要 encode。
+ */
+function playerPageUrl(vid: string, pkey: string, ref: string): string {
+  return `${PLAY_URL}/v1/?url=${vid}&pkey=${pkey}&ref=${ref}`;
+}
+
 /** 取第一段播放信息页，取出 device 和完整性检查脚本。 */
 async function readPlayerPage(
   vid: string,
@@ -63,12 +71,10 @@ async function readPlayerPage(
   ref: string,
   deadline: number,
 ): Promise<PlayerPageInfo> {
-  // Kotlin 原实现把 vid/pkey/ref 原样拼进查询串。pkey 本身是 URL 编码过的
-  // （形如 `...%2F...%3D`），再编码一次会让服务端校验失败，因此不要 encode。
-  const text = await requestText(
-    `${PLAY_URL}/v1/?url=${vid}&pkey=${pkey}&ref=${ref}`,
-    { referer: `${SITE_URL}/`, timeoutMs: remainingTimeout(deadline) },
-  );
+  const text = await requestText(playerPageUrl(vid, pkey, ref), {
+    referer: `${SITE_URL}/`,
+    timeoutMs: remainingTimeout(deadline),
+  });
 
   const device = DEVICE_REGEX.exec(text)?.[1];
   if (!device) {
@@ -92,11 +98,13 @@ async function readPlayerPage(
 async function readJsapi(
   vid: string,
   device: string,
+  pageUrl: string,
   deadline: number,
 ): Promise<string> {
+  // player.php 的 WAF 要求 Referer 是本页播放页 URL，站点首页的 Referer 会 403。
   const playerHtml = await requestText(
     `${PLAY_URL}/v1/player.php?id=${vid}&device=${device}`,
-    { referer: `${SITE_URL}/`, timeoutMs: remainingTimeout(deadline) },
+    { referer: pageUrl, timeoutMs: remainingTimeout(deadline) },
   );
   const jsapi = JSAPI_REGEX.exec(playerHtml)?.[1]?.trim();
   if (!jsapi) {
@@ -112,11 +120,13 @@ async function readEncryptedVideoUrl(
   vkey: VKey,
   deadline: number,
 ): Promise<string> {
-  // Kotlin 原实现直接拼接参数；ref 是完整页面地址，按原样放进查询串以匹配站点签名。
-  const apiUrl = `${absolutizeUrl(jsapi, PLAY_URL)}?ckey=${ckey.toUpperCase()}&ref=${vkey.ref ?? ""}&ip=${vkey.ip ?? ""}&time=${vkey.time ?? ""}`;
+  // 和播放页里的 script.src 拼法一致：ref 需要 encodeURIComponent（页面里是
+  // `ref=${encodeURIComponent(ref)}`）；ckey 用大写。
+  const apiUrl = `${absolutizeUrl(jsapi, PLAY_URL)}?ckey=${ckey.toUpperCase()}&ref=${encodeURIComponent(vkey.ref ?? "")}&ip=${vkey.ip ?? ""}&time=${vkey.time ?? ""}`;
   // jsapi 是脚本资源，必须用资源式请求头：带文档导航标记会被播放器域名的 WAF 403。
+  // 浏览器从播放页跨域加载脚本时 Referer 只发播放器域名（strict-origin-when-cross-origin）。
   const apiText = await requestText(apiUrl, {
-    referer: `${SITE_URL}/`,
+    referer: `${PLAY_URL}/`,
     timeoutMs: remainingTimeout(deadline),
     profile: "resource",
   });
@@ -187,7 +197,12 @@ async function resolveStream(
 
     step = "请求 player.php";
     const jsapiStarted = Date.now();
-    const jsapi = await readJsapi(vid, device, deadline);
+    const jsapi = await readJsapi(
+      vid,
+      device,
+      playerPageUrl(vid, pkey, ref),
+      deadline,
+    );
     logStep("play", "jsapi 地址获取完成", {
       elapsedMs: Date.now() - jsapiStarted,
       jsapi: loggableUrl(jsapi),

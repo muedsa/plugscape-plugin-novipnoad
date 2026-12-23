@@ -675,9 +675,17 @@ describe("取流", () => {
       assert.ok(jsapiRequest);
       assert.equal(
         jsapiRequest.url,
-        `${jsapi}?ckey=743456046025A1D464DEB9733DC63DC90F4E20AF&ref=https://www.novipnoad.uk/movie/155076.html&ip=180.165.28.183&time=1795278577`,
+        `${jsapi}?ckey=743456046025A1D464DEB9733DC63DC90F4E20AF&ref=https%3A%2F%2Fwww.novipnoad.uk%2Fmovie%2F155076.html&ip=180.165.28.183&time=1795278577`,
       );
-      assert.equal(jsapiRequest.headers.Referer, `${SITE_URL}/`);
+      // 跨域加载脚本的 Referer 是播放器域名。
+      assert.equal(jsapiRequest.headers.Referer, `${PLAY_URL}/`);
+
+      // player.php 的 WAF 要求 Referer 是当前播放页 URL。
+      const playerPhpRequest = host.http.requests.find(
+        (request) => request.url === playerUrl,
+      );
+      assert.ok(playerPhpRequest);
+      assert.equal(playerPhpRequest.headers.Referer, v1Url);
       // 回归保护：播放器域名的 WAF 只接受资源式请求头，
       // 带「文档导航」标记（Accept: text/html + Upgrade-Insecure-Requests）会 403。
       assert.equal(jsapiRequest.headers.Accept, "*/*");
